@@ -49,4 +49,4 @@ jobs:
         run: bun run verify:manifest
 
       - name: Verify committed bundles match the build
-        run: git diff --exit-code -- panel/
+        run: git diff --exit-code -- panel/ service/main.js plugin/index.js
