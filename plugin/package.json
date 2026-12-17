@@ -1,0 +1,8 @@
+{
+  "name": "kanban-flow-opencode-plugin",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.js"
+  }
+}

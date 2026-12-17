@@ -1,0 +1,76 @@
+{
+  "name": "openchamber-kanban-flow",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Kanban workflow extension for OpenChamber.",
+  "license": "MIT",
+  "engines": {
+    "bun": ">=1.4.0",
+    "node": ">=24.0.0"
+  },
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": {
+      "openchamber": ">=2.8.0"
+    },
+    "id": "kanban-flow",
+    "name": "Kanban Flow",
+    "icon": "kanban-view-2",
+    "contributes": {
+      "capabilities": [
+        "sessions",
+        "prompt",
+        "model"
+      ],
+      "panel": {
+        "entry": "panel/index.html",
+        "mobile": true
+      },
+      "page": {
+        "entry": "panel/page.html",
+        "title": "Kanban Flow",
+        "mobile": true
+      },
+      "service": {
+        "entry": "service/main.js",
+        "runtime": "host",
+        "keepRunning": true
+      },
+      "sessionControl": {
+        "content": true,
+        "answers": true
+      },
+      "sessionEvents": {
+        "events": [
+          "turn-finished",
+          "turn-failed",
+          "permission-asked",
+          "question-asked"
+        ],
+        "content": true
+      },
+      "opencodePlugin": "plugin"
+    }
+  },
+  "scripts": {
+    "build": "bun run scripts/build.ts",
+    "dev:board": "bun run scripts/dev-board.ts --port=59234",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome lint --error-on-warnings .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "test": "bun test",
+    "verify:manifest": "bun run node_modules/@openchamber/sdk/scripts/check-guest.ts",
+    "check": "bun run format:check && bun run lint && bun run typecheck && bun test && bun run build && bun run verify:manifest"
+  },
+  "dependencies": {
+    "@openchamber/sdk": "2.8.2"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "@types/bun": "^1.4.0",
+    "happy-dom": "^21.0.4",
+    "typescript": "^5.9.0"
+  }
+}
