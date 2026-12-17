@@ -1,0 +1,30 @@
+# Apply: kanban-05-card-comments
+
+Implemented directly on branch `kanban-05-card-comments` (no git worktree). Every group followed test-first order: write tests, confirm red failure on behavioral assertions, then implement until green.
+
+- **1 Domain** (`tests/cardComments.test.ts`, `src/domain/board.ts`, `src/domain/index.ts`): Added `CommentAuthorKind = 'human'`, `CardComment`, `AddCommentInput`, `SetUserLabelInput`, optional `TaskCard.comments`, optional `BoardState.userLabel`, `addComment` (validation order: blank text -> missing card -> unset/blank `board.userLabel`; preserves `updatedAtIso`, `columnId`, `priority`, `title`, `description`, index, and other task object references), and `setUserLabel` (trims label, keeps `tasks` array reference and existing comment authors). Updated `createCard`, `updateCard` (via `withoutPriority(old)` object-rest so `comments` and unknown keys survive and `priority` drops only on empty `priorityText`), and `moveCard` to preserve `board.userLabel`.
+- **2 Store serialization and validation** (`tests/commentStore.test.ts`, `src/store/boardRepository.ts`, `tests/domain.test.ts`): Added `parseCardComment`, `parseComments`, and top-level `userLabel` validation (tasks validated before `userLabel`, blank `userLabel` rejected, verbatim non-blank `userLabel` preserved, unknown keys on comments stripped, empty `comments: []` omitted, canonical JSON key ordering, slice-4 byte-identical compatibility, oversize loads allowed while oversize saves rejected by `saveBoard`). Updated three `{ ...task, ... }` spreads in `tests/domain.test.ts` to use a `JsonValue`-typed `rawTask` fixture under strict TypeScript.
+- **3 Test support** (`tests/support/dom.ts`, `tests/support/host.ts`, `tests/support/panel.ts`): Added `onAddComment` and `onSetUserLabel` to `UNUSED_HANDLERS`; added optional `comments?` parameter to `seedCard` and `boardWithLabel`; scoped `panelButton` and `panelAllButtons` outside `section.card-comments`; added `commentSection`, `commentButtons`, `commentButton`, `commentField`, and `declarationsOf`.
+- **4 Comment and label commands** (`tests/commentCommand.test.ts`, `src/ui/surfaceRenderer.ts`, `src/ui/boardReady.ts`): Added `onAddComment` and `onSetUserLabel` to `BoardHandlers` and implemented both via `applyAndSave` in `src/ui/boardReady.ts` (one `saveBoard(` site, no `randomUUID`/`toISOString`, re-reads storage before applying, shares the per-surface queue, only reads/writes `kanban-flow.board`).
+- **5 Comment UI, drafts, and styles** (`tests/commentPanel.test.ts`, `tests/createCard.test.ts`, `tests/cardDetail.test.ts`, `src/ui/surfaceRenderer.ts`, `panel/style.css`): Added `COMMENT_ROWS = 3`, comment/name fields in `DetailState`, `isNameFormShown`, `hasComposerLabel`, `holdsDrafts`, view-mode `section.card-comments` after `div.card-detail-move`, paint-time reset of hidden `nameDraft` and `nameError`, `submitComment`, `beginNameEdit`, `cancelName`, `submitName`, draft retention across edit/create/move/load flows, updated `tests/createCard.test.ts` (22 unset / 23 labeled buttons, no `commentSection` in edit mode) and `tests/cardDetail.test.ts`, and added the 14 comment CSS selectors in `panel/style.css` using `var(--board-gap)` with no `--` property definitions or `px`.
+- **6 Build and quality gates**: Ran `bun test`, `bun run format`, `bun run build` (rebuilding tracked `panel/main.js` and `panel/page.js`), and `bun run check` (`format:check`, `lint`, `typecheck`, `test`, `build`, `verify:manifest`) — all exited 0 with 362 passing tests across 18 files and 0 warnings/errors.
+
+## Deviations
+
+- **From `plan.md` during execution:**
+  - `@openchamber/sdk/ui`'s `mountTextField` renders class `'oc-sdk oc-sdk-field'` rather than `'oc-sdk-field'`, so the three `.card-comment-compose` / `.card-comment-name` child-class assertions in `tests/commentPanel.test.ts` assert `'oc-sdk oc-sdk-field'`.
+  - In `tests/commentStore.test.ts`, `serializedTask?.comments` was typed into an intermediate `Array<Record<string, unknown>> | undefined` variable with `?.[0]` to satisfy Biome `lint/correctness/noUnsafeOptionalChaining` without suppressions.
+- **From `openspec/goals/hermes-kanban-board/`:**
+  - Slice 5 stores only `kanban-flow.board` and writes no event-log storage key yet (deferred to slice 9).
+  - `setUserLabel` trims input and rejects blank labels; `addComment` treats whitespace-only `board.userLabel` identically to unset (`User label is not set`).
+  - `CardComment` omits `id` and fixes `authorKind` to `'human'`; strict load validation rejects non-`'human'` values until slice 11 widens it.
+  - Comment UI lives in `src/ui/surfaceRenderer.ts` (`section.card-comments` inside view-mode `section.card-detail`) with no focus/scroll calls and no domain or UI length/count limits beyond `GUEST_STORAGE_VALUE_BYTES` in `saveBoard`.
+- **Configs and suppressions:** No linter/TypeScript config changes, no suppression comments, no `--no-verify`, no implicit defaults or fallbacks.
+
+## Downstream Obligations for Upcoming Slices
+
+- **Slices 6, 7, 8, 13, 23:** Must add explicit serialization/deserialization in `src/store/boardRepository.ts` for any new `TaskCard` or `BoardState` fields while preserving `comments` and `userLabel` (`updateCard` uses object-rest `withoutPriority(old)` so extra task keys survive automatically in domain updates).
+- **Slice 9 (Event Log):** Must log `addComment` and `setUserLabel` (note `setUserLabel` is board-scoped with no `cardId`, or update `queue.md` explicitly).
+- **Slice 11 (Agent Comments / Service Path):** Must extend `CommentAuthorKind` (`'human' | 'agent'`), relax `parseCardComment` validation in `src/store/boardRepository.ts`, and decide/implement `setUserLabel` exposure on the service path if required.
+- **Slice 15 (Multi-Board):** Each board must maintain its own independent `BoardState.userLabel` without copying implicit defaults from other boards.
+- **Slice 16 (Live Sync):** View-mode `renderBoard` already paints the latest `state.userLabel` caption (`Commenting as <userLabel>`); live updates automatically refresh the caption while protecting shown drafts.
