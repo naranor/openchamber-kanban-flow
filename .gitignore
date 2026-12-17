@@ -10,6 +10,7 @@ opencode.json.openchamber.backup
 coverage/
 test-results/
 playwright-report/
+test-out.xml
 
 # OS files
 .DS_Store
