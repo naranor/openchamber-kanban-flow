@@ -6,6 +6,16 @@ Use it when agent work has outgrown a chat thread. A thread remembers the last t
 
 ![Kanban Flow board](docs/images/kanban-flow-gitlab.png)
 
+## Quick start
+
+OpenChamber `>= 2.8.0`.
+
+1. **Settings → Extensions → Add**
+2. Paste `https://github.com/naranor/openchamber-kanban-flow.git`
+3. Open **Kanban Flow**.
+4. For automatic mode, in the board header next to the board picker open **Board actions** → **Board settings** and press **Apply autonomy profile**.
+5. Give the card a project and move it to **Ready**.
+
 ## Who it is for
 
 Engineers who already run coding agents inside OpenChamber and need the work to survive the session that started it.
@@ -46,7 +56,7 @@ OpenChamber `>= 2.8.0`. Development and bundling need Bun `>= 1.4.0`.
 OpenChamber installs from a folder or a Git URL by copying the repository. It does not compile the extension. This repo already contains the built panel, service, and plugin bundles. Rebuild them before you publish a change (`bun run build`).
 
 1. In OpenChamber, open **Settings → Extensions**.
-2. **Add**, then paste the absolute path of this folder or its Git URL.
+2. **Add**, then paste the absolute path of this folder or its Git URL: `https://github.com/naranor/openchamber-kanban-flow.git`
 
 The extension asks only for the host capabilities it uses: sessions, prompt, and model. It contributes a mobile-capable panel, a mobile-capable page, a host service that stays up, and an OpenCode plugin.
 
