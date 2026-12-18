@@ -4,6 +4,8 @@ Kanban board for [OpenChamber](https://github.com/OpenChamber/openchamber). A ra
 
 Use it when agent work has outgrown a chat thread. A thread remembers the last turn. This board remembers what is specified, what is waiting on children, what is running, and what is blocked.
 
+![Kanban Flow board](docs/images/kanban-flow-gitlab.png)
+
 ## Who it is for
 
 Engineers who already run coding agents inside OpenChamber and need the work to survive the session that started it.
