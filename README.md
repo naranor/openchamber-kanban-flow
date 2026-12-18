@@ -99,19 +99,19 @@ tests/          Unit and contract tests
 
 Domain code stays free of the host so the rules can be tested without a browser.
 
-## Autonomy
+## Autonomous mode
 
 Nothing runs unattended because a field was left blank. You set each knob. An empty field keeps the specified off behavior.
 
 | Field | When set | When unset |
 | --- | --- | --- |
-| `maxConcurrentRunning` | Dispatcher may start that many sessions. | Dispatcher starts none. |
+| `maxConcurrentRunning` | Dispatcher may start that many sessions. | Unset starts no sessions. |
 | `defaultProjectId` | Ready cards without a project use this id. | The board supplies no project. |
-| `reviewPolicy` | `auto-approve` or `agent-review`. | Human review. |
-| `waitingInputPollSeconds` | Dispatcher ticks on this interval. | No periodic tick. |
+| `reviewPolicy` | `auto-approve` or `agent-review`. | Unset stays human review. |
+| `waitingInputPollSeconds` | Dispatcher ticks on this interval. | Unset means no periodic dispatcher tick. |
 | `dispatchFailureLimit` | That many failures park the card. | Failures are not parked by count. |
 
-**Apply autonomy profile** writes those four non-project fields from the profile you approved. It does not pick a project. Model-backed steps that need a project wait until you set `defaultProjectId`.
+**Apply autonomy profile** writes those four non-project fields from the profile you approved. It leaves `defaultProjectId` for the owner. Model-backed steps that need a project stay owner-driven until that field is set.
 
 ## License
 
