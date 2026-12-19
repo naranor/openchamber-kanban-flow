@@ -86,7 +86,7 @@ describe('triage decompose join domain', () => {
     expect(byId.get('t')?.columnId).toBe('todo');
   });
 
-  test('decompose leaves a sibling-linked child and its parent in todo', () => {
+  test('decompose puts a nested leaf in ready and leaves its parent in todo', () => {
     const state = board([card('t', 'triage')]);
     const commands = expandDecomposeTriageCard(
       state,
@@ -106,10 +106,50 @@ describe('triage decompose join domain', () => {
     );
     const result = applyBoardCommandChain(state, commands, 0);
     const byId = new Map(result.board.tasks.map((task) => [task.id, task]));
+    expect(byId.get('b')?.columnId).toBe('ready');
     expect(byId.get('a')?.columnId).toBe('todo');
-    expect(byId.get('b')?.columnId).toBe('todo');
+    expect(byId.get('a')?.triageDecomposedChildIds).toEqual(['b']);
     expect(byId.get('t')?.columnId).toBe('todo');
     expect(byId.get('t')?.triageDecomposedChildIds).toEqual(['a', 'b']);
+  });
+
+  test('closing the nested leaf joins its parent to ready and leaves the triage card in todo', () => {
+    const state = board([card('t', 'triage')]);
+    const commands = expandDecomposeTriageCard(
+      state,
+      't',
+      undefined,
+      [{ title: 'A' }, { title: 'B' }],
+      [
+        { childIndex: 0, parentCardId: 't' },
+        { childIndex: 1, parentCardId: 't' },
+        { childIndex: 1, parentChildIndex: 0 },
+      ],
+      NOW,
+      (() => {
+        const ids = ['a', 'b'];
+        return () => ids.shift() ?? 'extra';
+      })(),
+    );
+    const decomposed = applyBoardCommandChain(state, commands, 0);
+    const closed = applyBoardCommand(decomposed.board, {
+      type: 'completeCard',
+      input: { id: 'b', summary: 'leaf', nowIso: NOW },
+    });
+    const byId = new Map(closed.board.tasks.map((task) => [task.id, task]));
+    expect(byId.get('b')?.columnId).toBe('done');
+    expect(byId.get('a')?.columnId).toBe('ready');
+    expect(byId.get('t')?.columnId).toBe('todo');
+    expect(
+      closed.events.some(
+        (event) =>
+          event.kind === 'card.moved' &&
+          event.cardId === 'a' &&
+          event.fromColumnId === 'todo' &&
+          event.toColumnId === 'ready' &&
+          event.cascade === true,
+      ),
+    ).toBe(true);
   });
 
   test('last child close joins the parent to ready and an earlier close does not', () => {

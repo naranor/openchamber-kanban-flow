@@ -23,6 +23,11 @@ A card MUST NOT enter `ready` when it has unfinished direct children (any direct
 - **WHEN** decompose creates three children that link only to the triage parent
 - **THEN** those three children are in `ready`, the parent is in `todo` with `triageDecomposedChildIds` of those three ids, and each child may start while the parent remains open
 
+#### Scenario: Sibling link stays in todo
+
+- **WHEN** decompose creates child `a` linked to the triage parent and child `b` linked to the triage parent and to `a`
+- **THEN** `b` is in `ready`, `a` stays in `todo` with `triageDecomposedChildIds` listing `b`, and the triage parent is in `todo` with `triageDecomposedChildIds` listing `a` and `b`
+
 #### Scenario: Nested leaf enters ready and its parent stays in todo
 
 - **WHEN** decompose creates child `a` linked to the triage parent and child `b` linked to the triage parent and to `a`
