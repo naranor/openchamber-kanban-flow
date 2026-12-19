@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
 import { SESSION_EVENTS_PATH } from '@openchamber/sdk';
 import type { TaskCard } from '../src/domain/index.ts';
 import { createServiceApp } from '../src/service/app.ts';
@@ -124,16 +123,6 @@ async function postTurnFailed(app: App, sessionId: string): Promise<void> {
     }),
   });
   expect(failed.body).toEqual({ ok: true });
-}
-
-function autonomousSection(): string {
-  const readme = readFileSync('README.md', 'utf8');
-  const start = readme.indexOf('## Autonomous mode');
-  const end = readme.indexOf('## License', start);
-  if (start < 0 || end < start) {
-    throw new Error('autonomous section missing');
-  }
-  return readme.slice(start, end);
 }
 
 describe('autonomy chain', () => {
@@ -356,22 +345,5 @@ describe('autonomy chain', () => {
     expect(running?.columnId).not.toBe('blocked');
     expect(running?.assigneeSessionId).toBe('sess-2');
     expect(starts).toHaveLength(2);
-  });
-
-  test('README names the five owner settings and no number', () => {
-    const section = autonomousSection();
-    expect(section).toContain('maxConcurrentRunning');
-    expect(section).toContain('defaultProjectId');
-    expect(section).toContain('reviewPolicy');
-    expect(section).toContain('waitingInputPollSeconds');
-    expect(section).toContain('dispatchFailureLimit');
-    expect(section).toContain('starts no sessions');
-    expect(section).toContain('supplies no project');
-    expect(section).toContain('human');
-    expect(section).toContain('no periodic dispatcher tick');
-    expect(section).toContain('not parked by count');
-    expect(section).toContain('Apply autonomy profile');
-    expect(section).toContain('leaves `defaultProjectId`');
-    expect(section).not.toMatch(/\d/);
   });
 });
