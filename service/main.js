@@ -8130,10 +8130,32 @@ function expandDecomposeTriageCard(board, cardId, parent, children, links, nowIs
     input: { id: cardId, childIds: createdChildIds, nowIso }
   });
   for (let index = 0;index < createdChildIds.length; index += 1) {
-    const blockedBySibling = links.some((link) => link.childIndex === index && link.parentChildIndex !== undefined);
-    const parentOfSibling = links.some((link) => link.parentChildIndex === index);
     const childId = createdChildIds[index];
-    if (blockedBySibling || parentOfSibling || childId === undefined) {
+    if (childId === undefined) {
+      continue;
+    }
+    const directChildIds = [];
+    for (const link of links) {
+      if (link.parentChildIndex !== index) {
+        continue;
+      }
+      const directId = createdChildIds[link.childIndex];
+      if (directId !== undefined) {
+        directChildIds.push(directId);
+      }
+    }
+    if (directChildIds.length === 0) {
+      continue;
+    }
+    commands.push({
+      type: "setTriageDecomposedMarker",
+      input: { id: childId, childIds: directChildIds, nowIso }
+    });
+  }
+  for (let index = 0;index < createdChildIds.length; index += 1) {
+    const childId = createdChildIds[index];
+    const parentsAnotherChild = links.some((link) => link.parentChildIndex === index);
+    if (parentsAnotherChild || childId === undefined) {
       continue;
     }
     commands.push({
