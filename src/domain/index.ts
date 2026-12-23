@@ -166,6 +166,7 @@ export {
   setMaxAttachmentBytes,
   setTriageDecomposedMarker,
   setUserLabel,
+  settleReadyPlacement,
   startCardSession,
   type TaskCard,
   type TriageAgentClaimInput,

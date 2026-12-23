@@ -4,6 +4,7 @@ import {
   cardHasOpenRunAttempt,
   cloneGraphIdempotencyKeys,
   cloneIdempotencyKeys,
+  settleReadyPlacement,
   type TaskCard,
   withGraphIdempotencyKeys,
   withIdempotencyKeys,
@@ -225,7 +226,10 @@ export function deleteCard(
     remappedSeqs === undefined
       ? omitOriginDeliveredSeqs(nextBoard)
       : { ...nextBoard, originDeliveredSeqs: remappedSeqs };
-  return { board: settleResourceLocks(boardWithSeqs, input.nowIso), events: fullJournal };
+  return {
+    board: settleReadyPlacement(settleResourceLocks(boardWithSeqs, input.nowIso), input.nowIso),
+    events: fullJournal,
+  };
 }
 
 function omitOriginDeliveredSeqs(board: BoardState): BoardState {

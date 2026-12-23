@@ -78,7 +78,7 @@ describe('deleteCards domain', () => {
     });
     expect(result.board.tasks).toHaveLength(1);
     expect(result.board.tasks[0]?.id).toBe('c');
-    expect(result.board.tasks[0]?.columnId).toBe('todo');
+    expect(result.board.tasks[0]?.columnId).toBe('ready');
     expect(result.board.tasks[0]?.parentIds).toBeUndefined();
   });
 

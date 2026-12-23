@@ -82,7 +82,7 @@ describe('create command', () => {
     });
     const { root } = await mount(fake);
     await createCardVia(root, 'todo', 'Write spec');
-    expect(cardIds(root, 'todo')).toEqual(['id-1']);
+    expect(cardIds(root, 'ready')).toEqual(['id-1']);
     expect(fake.setCalls).toBe(0);
     expect(applyBodies(fake).at(-1)).toEqual({
       boardSlug: 'default',

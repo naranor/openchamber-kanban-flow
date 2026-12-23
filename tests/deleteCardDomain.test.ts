@@ -67,11 +67,11 @@ describe('deleteCard domain', () => {
     ).toBe(false);
   });
 
-  test('keeps todo child todo when deleted parent was already closed', () => {
+  test('places a todo leaf in ready when its closed parent is deleted', () => {
     const parent = task('p', 'done');
     const child = task('c', 'todo', { parentIds: ['p'] });
     const result = deleteCard(board(parent, child), [], { id: 'p', nowIso: NOW });
-    expect(result.board.tasks[0]?.columnId).toBe('todo');
+    expect(result.board.tasks[0]?.columnId).toBe('ready');
     expect(result.board.tasks[0]?.parentIds).toBeUndefined();
     expect(
       result.events.some((event) => event.kind === 'card.moved' && event.cascade === true),
