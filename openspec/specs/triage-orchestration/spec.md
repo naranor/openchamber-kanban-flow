@@ -77,47 +77,47 @@ For guest «Decompose» (manual and auto), when `ProjectsState.status !== 'ready
 
 ### Requirement: Composite specify and decompose apply chain
 
-The domain MUST export `applyBoardCommandChain(board, commands, priorEventCount)` that applies each `BoardCommand` in order, concatenates events with contiguous `seq`, and rejects an empty command list with a named error. Wire types `specifyTriageCard` and `decomposeTriageCard` MUST be expanded in the service to primitive commands then chained with one `writeDocument` and one `kanban-flow.board-changed` emit on mutating success. Guest MUST use one `applyAndSave` per composite with required `boardSlug`.
+`applyBoardCommandChain(board, commands, priorEventCount)` MUST reject an empty chain and apply commands in order with contiguous event sequences. The service MUST persist a successful mutating composite once and emit `kanban-flow.board-changed` once. The guest MUST use one `applyAndSave` per composite with `boardSlug`. Failures MUST NOT persist partial changes.
 
-`specifyTriageCard` and decompose `kind: 'specify'` MUST expand to `updateCard` (full current `priorityText` encoding) → `recordTriageSpecified`, only when the card is in `triage`. They MUST NOT move the card out of `triage` (the agent turn still needs `kanban_decompose`). Blank trimmed title MUST reject with `Card title is required` and no write. `recordTriageSpecified` MUST set `triageSpecified: true`. Created children MUST NOT get `triageSpecified`. Decompose `kind: 'decompose'` still leaves triage via `leaveTriageToTodo` after children are created.
+`specifyTriageCard` and `decomposeTriageCard` with `kind: 'specify'` MUST require Triage, reject blank titles with `Card title is required`, preserve priority, apply `updateCard` and `recordTriageSpecified`, and stay in Triage. Only explicit finalization ends a clarification-only turn.
 
-`decomposeTriageCard` `kind: 'decompose'` MUST validate children non-empty, every child linked to `parentCardId === cardId`, indexes in range, and reject foreign `parentCardId`. Expanding MUST: optional parent `updateCard`; for each child `createCard` in `todo`, then `updateCard` when description non-empty, then `setCardAssignee` when the child wire has a non-blank `assigneeProjectId` or when that is absent/blank and the triage parent has a non-blank `assigneeProjectId` (using the child’s id when present, otherwise the parent’s); then all `linkCardParent`; then `setTriageDecomposedMarker`; then `recordTriageSpecified` on the parent; then parent `moveCard` to `todo`; then `recordTriageDecomposed`.
+Ordinary `kind: 'decompose'` MUST require non-empty children, valid indexes and a direct link to the target for each new child. Foreign parent IDs MUST be refused. Apply the optional parent update, create each child in To Do without `triageSpecified`, update non-empty descriptions, and assign the explicit non-blank child project or the parent's non-blank project when provided. Then apply all links, record decomposition markers for the target and intermediate consumers, promote eligible leaves, record the parent's specification, leave Triage to To Do and record the decomposition. `kind: 'repair'` MUST validate existing links by ID and compute placement from the final graph instead of requiring a new tree.
 
 #### Scenario: Specify stamps triageSpecified and stays in triage
 
-- **WHEN** `specifyTriageCard` applies for a triage card with non-blank title and description
-- **THEN** the card title/description update, `columnId` stays `triage`, `triageSpecified` is `true`, events include `card.triage_specified` with contiguous `seq`, and exactly one document write occurs
+- **WHEN** a valid preliminary clarification succeeds
+- **THEN** `triageSpecified` is true, the card stays in Triage and the same session can submit its final decision
 
 #### Scenario: Decompose creates children and marker atomically
 
-- **WHEN** `decomposeTriageCard` with two children and links to the parent cardId applies on a triage card without a marker
-- **THEN** both children exist in `todo` with parent links and without `triageSpecified`, the parent is in `todo` with `triageDecomposedChildIds` and `triageSpecified: true`, events include creates/links/marker/`card.triage_specified`/move/`card.triage_decomposed`, and a mid-chain failure leaves the prior document unchanged
+- **WHEN** one new child supplies another, neither provides a project, and the parent has a project
+- **THEN** both inherit the project, the producer is Ready, and the consumer and parent are in To Do with the correct child markers
 
 #### Scenario: Decompose inherits parent assignee when child omits it
 
-- **WHEN** a triage parent with `assigneeProjectId: 'p1'` is decomposed into a child without `assigneeProjectId`
-- **THEN** the new child has `assigneeProjectId: 'p1'` after the composite succeeds
+- **WHEN** the target has project `p1` and a child omits its project
+- **THEN** that child receives `p1`, not the parent's session
 
 #### Scenario: Empty chain rejected
 
-- **WHEN** `applyBoardCommandChain` is called with an empty commands array
-- **THEN** it throws a named error and returns no board mutation
+- **WHEN** an empty chain, invalid child reference or invalid final graph is supplied
+- **THEN** the operation reports an error without a partial event, write or emit
 
 ---
 
 ### Requirement: Idempotent re-decompose marker
 
-`TaskCard.triageDecomposedChildIds` MUST be a non-empty readonly string array when set and MUST be omitted when unset. `setTriageDecomposedMarker` MUST set it. Other commands MUST preserve it when present. Store serialize/deserialize MUST round-trip it and reject malformed values. When `decomposeTriageCard` `kind: 'decompose'` runs and the marker is already set (any column), the service MUST return HTTP 200 with unchanged document bytes, MUST NOT call the write helper, MUST NOT emit `kanban-flow.board-changed`, and MUST include response field `notice` equal to `triage_children_already_created`.
+`triageDecomposedChildIds` MUST be omitted or a non-empty validated string ID array, set by `setTriageDecomposedMarker`, preserved by unrelated commands and round-tripped by storage. Ordinary `kind: 'decompose'` on a marked card in any column MUST still return HTTP 200 with `notice: 'triage_children_already_created'` and no write or emit. The marker records provenance; it MUST NOT reject a distinct authorized `kind: 'repair'` or replace the current graph. Repair replay MUST use the committed operation identity.
 
 #### Scenario: Second decompose with marker is no-op
 
-- **WHEN** a card already has `triageDecomposedChildIds` and `decomposeTriageCard` kind decompose is applied
-- **THEN** no new children are created, board/events bytes are unchanged, no emit occurs, and `notice` is `triage_children_already_created`
+- **WHEN** a persisted marked card receives the original split again and later receives a new valid link repair in Triage
+- **THEN** the split is a byte-preserving no-op and the repair changes only the requested relationships and resulting state
 
 #### Scenario: Marker round-trips in board document
 
-- **WHEN** a board with a marked card is serialized then deserialized
-- **THEN** `triageDecomposedChildIds` equals the original non-empty id list
+- **WHEN** a board with a non-empty decomposition marker is saved and reopened
+- **THEN** the original IDs survive while readiness still follows current links
 
 ---
 
@@ -442,3 +442,41 @@ The `prompt` passed to `host.generate` for «Specify», «Decompose» and auto-d
 
 - **WHEN** «Decompose» runs for a card with title `Add export` and description `""` and projects are ready
 - **THEN** the `host.generate` request `prompt` equals the Specify user prompt for the same card
+
+### Requirement: Triage restores executable work on the original card
+
+Triage MUST inspect the goal, block reason, outcomes, comments, decisions and graph. Search the board for producers including ancestors, siblings and unlinked cards. Preserve verified work, language, scope and acceptance criteria. Closure satisfies the structural gate but does not prove an artifact exists. Triage MUST NOT invent requirements, serialize independent work or split external failures into tasks.
+
+#### Scenario: Missing inputs with existing producers
+
+- **WHEN** a report lacks five inputs and existing producers are incorrectly waiting for that report
+- **THEN** Triage repairs the links on the original cards, creates no children, and leaves the report in To Do until its producers close
+
+#### Scenario: Atomic task
+
+- **WHEN** one worker can deliver the requested result and the brief is sufficient
+- **THEN** Triage can finish on that card without creating another copy or declaring the work complete
+
+#### Scenario: No actionable change
+
+- **WHEN** the next worker would encounter the same missing inputs and no corrective work or usable result is known
+- **THEN** Triage returns the card to Blocked, records what is missing and what would allow progress, and neither creates a polling child nor requests another pass
+
+### Requirement: Final repair without mandatory decomposition
+
+Terminal `decomposeTriageCard` with `kind: 'repair'` MUST identify the claim, observed card and links, evidence, and proposed edits. It MUST accept zero new children. New children MUST specify distinct missing results, inputs, consumer and verification. The service MUST prevent structurally identical assignments and replayed creations. The agent MUST reject semantic copies, including paraphrases and checks of unchanged missing inputs.
+
+#### Scenario: Previously decomposed card needs another producer
+
+- **WHEN** the agent finds a distinct missing deliverable not supplied by any existing card
+- **THEN** only that producer is added, old child results and unrelated links survive, and the original consumer waits for the producer
+
+#### Scenario: A correction removes the obstacle
+
+- **WHEN** a verified correction enables the next step and there are no open children or resource waits
+- **THEN** the original card leaves Triage as specified and ready for the normal dispatch checks, without a fabricated decomposition event
+
+#### Scenario: An unresolved task is copied
+
+- **WHEN** a proposed child repeats the failed work with the same inputs and output under another title
+- **THEN** the unchanged assignment is rejected before creation and the agent can report the unresolved obstacle
