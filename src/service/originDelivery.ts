@@ -74,8 +74,16 @@ function donePrompt(
   return bounded(lines.join('\n'));
 }
 
-function blockedPrompt(cardId: string, reason: string): string | undefined {
-  return bounded(`Kanban card ${cardId} is blocked.\nReason: ${reason}`);
+function blockedPrompt(
+  cardId: string,
+  reason: string,
+  questionText: string | undefined,
+): string | undefined {
+  const lines = [`Kanban card ${cardId} is blocked.`, `Reason: ${reason}`];
+  if (questionText !== undefined) {
+    lines.push(`Question: ${questionText}`);
+  }
+  return bounded(lines.join('\n'));
 }
 
 function occurrenceAlreadyDelivered(
@@ -179,7 +187,8 @@ function planBoard(
       }
       const reason =
         event.kind === 'card.blocked' ? event.reason : `awaiting input (${event.awaitingInput})`;
-      const prompt = blockedPrompt(event.cardId, reason);
+      const questionText = event.kind === 'card.awaiting_input' ? event.questionText : undefined;
+      const prompt = blockedPrompt(event.cardId, reason, questionText);
       if (prompt === undefined) {
         continue;
       }

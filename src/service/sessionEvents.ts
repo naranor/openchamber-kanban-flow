@@ -45,7 +45,11 @@ const AWAITING_INPUT_BY_EVENT: Readonly<Partial<Record<string, AwaitingInputKind
 
 export type SessionEventPlan =
   | { readonly kind: 'ignore-logged'; readonly message: string }
-  | { readonly kind: 'await-input'; readonly awaitingInput: AwaitingInputKind }
+  | {
+      readonly kind: 'await-input';
+      readonly awaitingInput: AwaitingInputKind;
+      readonly questionText?: string;
+    }
   | { readonly kind: 'review'; readonly summary: string }
   | { readonly kind: 'block'; readonly reason: string; readonly blockType?: BlockType }
   | { readonly kind: 'triage-retry'; readonly reason: string }
@@ -104,6 +108,43 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function keptAskPiece(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.trim() === '') return undefined;
+  return value;
+}
+
+// Builds the lead-facing question text from question-asked content only.
+export function questionTextFromAsk(content: unknown): string | undefined {
+  if (!isRecord(content) || content.type !== 'question-asked' || !isRecord(content.ask)) {
+    return undefined;
+  }
+  const ask = content.ask;
+  if (ask.kind === 'page') {
+    return keptAskPiece(ask.title);
+  }
+  if (ask.kind !== 'form' || !Array.isArray(ask.fields)) {
+    return undefined;
+  }
+  const pieces: string[] = [];
+  const title = keptAskPiece(ask.title);
+  if (title !== undefined) pieces.push(title);
+  for (const field of ask.fields) {
+    if (!isRecord(field)) continue;
+    const fieldTitle = keptAskPiece(field.title);
+    if (fieldTitle !== undefined) pieces.push(fieldTitle);
+    const description = keptAskPiece(field.description);
+    if (description !== undefined) pieces.push(description);
+    if (!Array.isArray(field.options)) continue;
+    for (const option of field.options) {
+      if (!isRecord(option)) continue;
+      const label = keptAskPiece(option.label);
+      if (label !== undefined) pieces.push(label);
+    }
+  }
+  if (pieces.length === 0) return undefined;
+  return pieces.join('\n');
+}
+
 function failedReason(content: unknown): string {
   if (!isRecord(content) || !isRecord(content.error)) return TURN_FAILED_REASON;
   const parts = [content.error.type, content.error.message]
@@ -133,7 +174,14 @@ export function planSessionEvent(
   }
   const awaitingInput = AWAITING_INPUT_BY_EVENT[event.event.type];
   if (awaitingInput !== undefined) {
-    return { kind: 'await-input', awaitingInput };
+    if (event.event.type !== 'question-asked') {
+      return { kind: 'await-input', awaitingInput };
+    }
+    const questionText = questionTextFromAsk(content);
+    if (questionText === undefined) {
+      return { kind: 'await-input', awaitingInput };
+    }
+    return { kind: 'await-input', awaitingInput, questionText };
   }
   if (event.event.type === 'turn-failed') {
     return { kind: 'block', reason: failedReason(content) };
@@ -158,7 +206,12 @@ export function commandForPlan(
   if (plan.kind === 'await-input') {
     return {
       type: 'blockAwaitingInput',
-      input: { id: cardId, kind: plan.awaitingInput, nowIso },
+      input: {
+        id: cardId,
+        kind: plan.awaitingInput,
+        nowIso,
+        ...(plan.questionText === undefined ? {} : { questionText: plan.questionText }),
+      },
     };
   }
   if (plan.kind === 'review') {
