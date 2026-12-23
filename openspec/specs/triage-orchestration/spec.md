@@ -81,7 +81,7 @@ For guest «Decompose» (manual and auto), when `ProjectsState.status !== 'ready
 
 `specifyTriageCard` and `decomposeTriageCard` with `kind: 'specify'` MUST require Triage, reject blank titles with `Card title is required`, preserve priority, apply `updateCard` and `recordTriageSpecified`, and stay in Triage. Only explicit finalization ends a clarification-only turn.
 
-Ordinary `kind: 'decompose'` MUST require non-empty children, valid indexes and a direct link to the target for each new child. Foreign parent IDs MUST be refused. Apply the optional parent update, create each child in To Do without `triageSpecified`, update non-empty descriptions, and assign the explicit non-blank child project or the parent's non-blank project when provided. Then apply all links, record decomposition markers for the target and intermediate consumers, promote eligible leaves, record the parent's specification, leave Triage to To Do and record the decomposition. `kind: 'repair'` MUST validate existing links by ID and compute placement from the final graph instead of requiring a new tree.
+Ordinary `kind: 'decompose'` MUST require non-empty children, valid indexes and a direct link to the target for each new child. Foreign parent IDs MUST be refused. Apply the optional parent update, create each child without `triageSpecified`, update non-empty descriptions, and assign the explicit non-blank child project or the parent's non-blank project when provided. Then apply all links, record decomposition markers for the target and intermediate consumers, record the parent's specification, leave Triage, and record the decomposition. After that chain the parent and every new child MUST be in `ready` when that card has no unfinished direct child and no `resourceWait`, and MUST be in `todo` otherwise. Missing project or missing `triageSpecified` MUST NOT by itself place the card in `todo`. `kind: 'repair'` MUST validate existing links by ID and compute placement from the final graph instead of requiring a new tree. Repair MUST leave Triage and MUST NOT require `triageSpecified` or insert `recordTriageSpecified` as a precondition of that leave. After repair the card MUST use the same Ready criteria.
 
 #### Scenario: Specify stamps triageSpecified and stays in triage
 
@@ -102,6 +102,11 @@ Ordinary `kind: 'decompose'` MUST require non-empty children, valid indexes and 
 
 - **WHEN** an empty chain, invalid child reference or invalid final graph is supplied
 - **THEN** the operation reports an error without a partial event, write or emit
+
+#### Scenario: Repair leaves Triage without the marker
+
+- **WHEN** `kind: 'repair'` succeeds for a Triage card without `triageSpecified`, and the repaired card has no unfinished direct children and no `resourceWait`
+- **THEN** the card `columnId` is `ready` and the leave does not depend on a prior marker stamp
 
 ---
 
