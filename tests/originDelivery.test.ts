@@ -105,6 +105,74 @@ describe('origin delivery planner', () => {
     expect(planOriginCatalog(planned.catalog, DATA_DIR).turns).toHaveLength(0);
   });
 
+  test('awaiting question sends the stored question text', () => {
+    const child = {
+      ...seedCard('child', 'blocked'),
+      parentIds: ['root'],
+      originSessionId: 'origin-1',
+      blockType: 'needs_input' as const,
+      awaitingInput: 'question' as const,
+      assigneeSessionId: 'ses-1',
+    };
+    const board = {
+      ...subscribedRoot('root'),
+      tasks: [
+        ...subscribedRoot('root').tasks.map((task) => ({ ...task, columnId: 'todo' as const })),
+        child,
+      ],
+    };
+    const events = stampEventSeqs(0, [
+      {
+        kind: 'card.awaiting_input',
+        cardId: 'child',
+        awaitingInput: 'question',
+        timestamp: NOW_ISO,
+        questionText: 'Need a port map',
+      },
+    ]);
+    const planned = planOriginCatalog(catalogOf(board, events), DATA_DIR);
+    expect(planned.turns).toEqual([
+      {
+        sessionId: 'origin-1',
+        prompt:
+          'Kanban card child is blocked.\nReason: awaiting input (question)\nQuestion: Need a port map',
+      },
+    ]);
+  });
+
+  test('awaiting question without text keeps the two-line prompt', () => {
+    const child = {
+      ...seedCard('child', 'blocked'),
+      parentIds: ['root'],
+      originSessionId: 'origin-1',
+      blockType: 'needs_input' as const,
+      awaitingInput: 'question' as const,
+      assigneeSessionId: 'ses-1',
+    };
+    const board = {
+      ...subscribedRoot('root'),
+      tasks: [
+        ...subscribedRoot('root').tasks.map((task) => ({ ...task, columnId: 'todo' as const })),
+        child,
+      ],
+    };
+    const events = stampEventSeqs(0, [
+      {
+        kind: 'card.awaiting_input',
+        cardId: 'child',
+        awaitingInput: 'question',
+        timestamp: NOW_ISO,
+      },
+    ]);
+    const planned = planOriginCatalog(catalogOf(board, events), DATA_DIR);
+    expect(planned.turns).toEqual([
+      {
+        sessionId: 'origin-1',
+        prompt: 'Kanban card child is blocked.\nReason: awaiting input (question)',
+      },
+    ]);
+  });
+
   test('triage restatement of the same occurrence does not send again', () => {
     const child = {
       ...seedCard('child', 'blocked'),

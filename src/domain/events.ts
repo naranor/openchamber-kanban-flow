@@ -257,6 +257,7 @@ export type BoardEventDraft =
       readonly cardId: string;
       readonly awaitingInput: AwaitingInputKind;
       readonly timestamp: string;
+      readonly questionText?: string;
     }
   | {
       readonly kind: 'card.session_resumed';
@@ -1438,6 +1439,9 @@ function applyBoardCommandBody(
             cardId: command.input.id,
             awaitingInput: command.input.kind,
             timestamp,
+            ...(command.input.questionText === undefined
+              ? {}
+              : { questionText: command.input.questionText }),
           },
           {
             kind: 'card.moved',

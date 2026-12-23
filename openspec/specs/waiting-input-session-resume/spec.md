@@ -30,9 +30,35 @@ TBD - created by archiving change waiting-input-auto-block-resume. Update Purpos
 - **WHEN** a blocked card with `awaitingInput: 'unknown'` is serialized and parsed
 - **THEN** the parsed card has `awaitingInput: 'unknown'`
 
+### Requirement: Question text is stored on the awaiting-input event
+
+`card.awaiting_input` MAY carry `questionText`. The field MUST be a non-blank string and MUST be present only when `awaitingInput` is `question`. Serialization MUST omit the field when it is absent. A stored `card.awaiting_input` whose `questionText` is present and is not a non-blank string, or whose `awaitingInput` is not `question`, MUST be treated as malformed. The field MUST NOT be copied onto `TaskCard` and MUST NOT write `blockReason`, `blockRetryCount`, or comments.
+
+The service MUST build `questionText` only from `question-asked` content whose `type` is `question-asked`. For `ask.kind` `form`, it MUST take `ask.title` when `title.trim()` is not empty, then for each field in `ask.fields` order: `field.title` when its trim is not empty, `field.description` when it is a string and its trim is not empty, then each `options[].label` when that label's trim is not empty. The kept pieces MUST be joined with `\n`, each piece kept as given. For `ask.kind` `page`, `questionText` MUST be `ask.title` when `ask.title.trim()` is not empty, otherwise the field MUST be omitted. Missing content, a different content type, or an empty result MUST omit `questionText`. The service MUST NOT read session messages, `sessions.lastReply`, or any text that is not on that event content. `permission-asked` and poller `blockAwaitingInput` with kind `unknown` MUST omit `questionText`.
+
+#### Scenario: Form text keeps title, field text, and option labels
+
+- **WHEN** `question-asked` content is a form with title `Pick a path`, one field titled `Decision` with description `Choose one` and option labels `A` and `B`
+- **THEN** the stored `card.awaiting_input` has `questionText` equal to `Pick a path\nDecision\nChoose one\nA\nB`
+
+#### Scenario: Page text is the host title
+
+- **WHEN** `question-asked` content is a page with title `Page`
+- **THEN** the stored `card.awaiting_input` has `questionText` `Page`
+
+#### Scenario: Missing content omits question text
+
+- **WHEN** `question-asked` arrives without content and the running card is blocked for input
+- **THEN** the stored `card.awaiting_input` omits `questionText` and the card still has no `blockReason`
+
+#### Scenario: Permission event stores no question text
+
+- **WHEN** `permission-asked` blocks a running card
+- **THEN** the stored `card.awaiting_input` omits `questionText`
+
 ### Requirement: Domain function blockAwaitingInput
 
-The domain MUST export `blockAwaitingInput(board, { id, kind, nowIso })` with `kind` one of `'question' | 'permission' | 'unknown'`. It MUST validate in order: missing card → `Card not found: <id>`; blank `nowIso` → `Timestamp is required`; column not `running` → `Card must be in Running to await input`; blank or absent `assigneeSessionId` → `Card has no session to await input`. On success it MUST close the open run attempt (when present) with `outcome: 'blocked'`, `endedAtIso: nowIso`, and `summary` equal to `Waiting for user input: <kind>`; move the card to `blocked` with `blockType: 'needs_input'` and `awaitingInput: kind`; and preserve `assigneeProjectId`, `assigneeSessionId`, and prior `runAttempts`. It MUST NOT apply the same-reason Triage rule and MUST NOT touch `blockReason`, `blockRetryCount`, or `blockedFromReview`. Events MUST be `card.run_ended` (when an attempt closed), `card.awaiting_input` `{ kind, cardId, awaitingInput, timestamp }`, then `card.moved`.
+The domain MUST export `blockAwaitingInput(board, { id, kind, nowIso, questionText? })` with `kind` one of `'question' | 'permission' | 'unknown'`. It MUST validate in order: missing card → `Card not found: <id>`; blank `nowIso` → `Timestamp is required`; column not `running` → `Card must be in Running to await input`; blank or absent `assigneeSessionId` → `Card has no session to await input`; `questionText` present while `kind` is not `question` → `Question text is only allowed for question`; `questionText` present and not a non-blank string → `Question text is required`. On success it MUST close the open run attempt (when present) with `outcome: 'blocked'`, `endedAtIso: nowIso`, and `summary` equal to `Waiting for user input: <kind>`; move the card to `blocked` with `blockType: 'needs_input'` and `awaitingInput: kind`; and preserve `assigneeProjectId`, `assigneeSessionId`, and prior `runAttempts`. It MUST NOT apply the same-reason Triage rule and MUST NOT touch `blockReason`, `blockRetryCount`, or `blockedFromReview`. It MUST NOT store `questionText` on the card. Events MUST be `card.run_ended` (when an attempt closed), `card.awaiting_input` `{ kind, cardId, awaitingInput, timestamp }` plus `questionText` only when the input carried a non-blank `questionText`, then `card.moved`.
 
 #### Scenario: Question block closes the attempt and keeps the session
 
@@ -59,6 +85,16 @@ The domain MUST export `blockAwaitingInput(board, { id, kind, nowIso })` with `k
 - **WHEN** a running card with session `ses-1` and an open attempt receives `blockAwaitingInput` with kind `unknown`
 - **THEN** the card is in `blocked` with `awaitingInput: 'unknown'` and its attempt summary is `Waiting for user input: unknown`
 
+#### Scenario: Question text stays off the card
+
+- **WHEN** a running card with session `ses-1` receives `blockAwaitingInput` with kind `question` and `questionText` `Need a port map`
+- **THEN** the card is `blocked` with `awaitingInput: 'question'`, the card has no `blockReason`, and the `card.awaiting_input` event carries `questionText` `Need a port map`
+
+#### Scenario: Question text on permission is refused
+
+- **WHEN** `blockAwaitingInput` runs with kind `permission` and `questionText` `Need a port map`
+- **THEN** it throws `Question text is only allowed for question` with no board mutation
+
 ### Requirement: Domain function resumeBlockedSession
 
 The domain MUST export `resumeBlockedSession(board, { id, nowIso })`. It MUST validate in order: missing card → `Card not found: <id>`; blank `nowIso` → `Timestamp is required`; column not `blocked` or `awaitingInput` absent → `Card is not awaiting input`; blank or absent `assigneeSessionId` → `Card has no session to resume`. On success it MUST move the card to `running` at the same position rules as `startCardSession` (no cascade), remove `blockType` and `awaitingInput`, append an open run attempt `{ startedAtIso: nowIso, sessionId: <existing assigneeSessionId> }`, keep `assigneeProjectId`, `assigneeSessionId`, and block memory, and set `updatedAtIso = nowIso`. It MUST NOT check `maxConcurrentRunning`, MUST NOT start a session, and MUST NOT use the dispatcher. Events MUST be `card.session_resumed` `{ cardId, sessionId, timestamp }` then `card.moved`.
@@ -80,7 +116,7 @@ The domain MUST export `resumeBlockedSession(board, { id, nowIso })`. It MUST va
 
 ### Requirement: Service blocks a running card on question and permission events
 
-The service MUST handle `question-asked` and `permission-asked` events. For a single matched running card with `goal !== true` and an event with `session.parentId === null`, the board `agentAskPolicy` decides the plan. When the key is omitted or `stop`, the service MUST apply `blockAwaitingInput` with kind `question` or `permission`. When the key is `auto-answer`, a `permission-asked` event whose `event.permission.requestId` is a non-blank string MUST call `sessions.answerPermission` with the stored `agentPermissionDecision` and MUST NOT write the board. A `question-asked` event whose `event.question.kind` is `form` and whose `event.question.id` is a non-blank string MUST call `sessions.answerForm` with that id, `values` `null`, and `agentQuestionMessage`, and MUST NOT write the board. A page question, a missing id, or a rejected host answer MUST apply `blockAwaitingInput` and append an agent comment: `Auto-answer has no permission request id`, `Auto-answer cannot answer this question`, or `Auto-answer failed: ` plus the error message. The write MUST be one write and one `kanban-flow.board-changed` emit. The dispatcher wake after a write MUST run as for other leaves of `running`. Unmatched sessions, goal cards, ambiguous matches, and subagent sessions MUST follow the lookup rules of `session-turn-review`. These commands MUST NOT be reachable through `POST /v1/apply`. The service MUST NOT invent a permission decision or a form field value.
+The service MUST handle `question-asked` and `permission-asked` events. For a single matched running card with `goal !== true` and an event with `session.parentId === null`, the board `agentAskPolicy` decides the plan. When the key is omitted or `stop`, the service MUST apply `blockAwaitingInput` with kind `question` or `permission`. When the key is `auto-answer`, a `permission-asked` event whose `event.permission.requestId` is a non-blank string MUST call `sessions.answerPermission` with the stored `agentPermissionDecision` and MUST NOT write the board. A `question-asked` event whose `event.question.kind` is `form` and whose `event.question.id` is a non-blank string MUST call `sessions.answerForm` with that id, `values` `null`, and `agentQuestionMessage`, and MUST NOT write the board. A page question, a missing id, or a rejected host answer MUST apply `blockAwaitingInput` and append an agent comment: `Auto-answer has no permission request id`, `Auto-answer cannot answer this question`, or `Auto-answer failed: ` plus the error message. When that `blockAwaitingInput` is for `question-asked` and the question-text rule yields a non-blank string, the command MUST carry that string as `questionText`. The write MUST be one write and one `kanban-flow.board-changed` emit. The dispatcher wake after a write MUST run as for other leaves of `running`. Unmatched sessions, goal cards, ambiguous matches, and subagent sessions MUST follow the lookup rules of `session-turn-review`. These commands MUST NOT be reachable through `POST /v1/apply`. The service MUST NOT invent a permission decision or a form field value.
 
 #### Scenario: Question event blocks the running card
 
@@ -116,6 +152,11 @@ The service MUST handle `question-asked` and `permission-asked` events. For a si
 
 - **WHEN** a running card is blocked by an ask event while a ready card waits and a slot becomes free
 - **THEN** the dispatcher pass starts the ready card
+
+#### Scenario: Failed auto-answer still stores the page title
+
+- **WHEN** `auto-answer` is set, `question-asked` has `question.kind` `page`, and content ask title is `Page`
+- **THEN** the card is `blocked` with `awaitingInput` `question`, the agent comment is `Auto-answer cannot answer this question`, and the `card.awaiting_input` event has `questionText` `Page`
 
 ### Requirement: Terminal turn event resumes a waiting-input card first
 
