@@ -8,17 +8,17 @@ Guest triage specify («Specify») and decompose («Decompose») via `host.gener
 
 ### Requirement: Guest host.generate specify and decompose contracts
 
-The guest MUST call `host.generate` only through `src/host/generate.ts` (`generateText`). The service and plugin MUST NEVER call a model. «Specify» MUST use a system prompt that requires raw JSON `{"title":"...","description":"..."}` only (`description` MAY be empty string). «Decompose» MUST use a system prompt that requires raw JSON either `{"kind":"specify","title":"...","description":"..."}` or `{"kind":"decompose","parent":{...},"children":[{"tempId":"...","title":"...","description?":"...","projectName?":"..."}],"links":[...]}`. The guest MUST `JSON.parse` trimmed model text; parse/shape failures MUST leave the card in `triage`, show a named error, and MUST NOT apply. `HostRequestError` including `NO_MODEL` and `MODEL_FAILED` MUST leave the card in `triage`, show the error, and MUST NOT apply. Product code MUST omit `maxOutputTokens` (no invented cap).
+The guest MUST call `host.generate` only through `src/host/generate.ts` (`generateText`). The service and plugin MUST NEVER call a model. Manual «Specify» and «Decompose» MUST NOT use `host.generate`. Remaining guest generate callers, including goal-loop, MUST omit `maxOutputTokens`. Product search of `src/**/*.ts` for `host.generate` / `.generate(` MUST still find the only product call site inside `src/host/generate.ts`.
 
 #### Scenario: Specify generate parse failure leaves triage
 
-- **WHEN** «Specify» receives model text that is not valid specify JSON
-- **THEN** the card stays in `triage`, an error is shown in `section.card-triage`, and no service apply runs
+- **WHEN** a remaining non-button generate caller receives model text that is not valid JSON
+- **THEN** that caller does not apply triage composites, and manual «Specify» still does not call `host.generate`
 
 #### Scenario: Model host error leaves triage
 
-- **WHEN** `host.generate` rejects with `NO_MODEL` or `MODEL_FAILED` during «Specify» or «Decompose»
-- **THEN** the card stays in `triage`, the error is shown, and no service apply runs
+- **WHEN** `host.generate` rejects with `NO_MODEL` or `MODEL_FAILED` in a remaining guest generate caller
+- **THEN** that caller shows the error, and manual «Specify» or «Decompose» still does not call `host.generate`
 
 #### Scenario: Generate only via host adapter
 
@@ -61,17 +61,17 @@ Guest `buildDecomposeSystemPrompt` and service `buildTriageAgentPrompt` MUST ins
 
 ### Requirement: Projects gate and exact name resolution
 
-For guest «Decompose» (manual and auto), when `ProjectsState.status !== 'ready'`, the guest MUST NOT call `host.generate`, MUST show a projects-not-ready error, and MUST leave the card in `triage`. After a successful `kind: 'decompose'` parse, each non-blank `projectName` MUST resolve by exact equality to exactly one `project.name` in the ready projects list; zero or more than one match MUST error with no apply. Blank/absent `projectName` MUST create the child without assignee. «Specify» MUST NOT assign projects.
+Manual «Specify» and «Decompose» MUST NOT wait for guest `ProjectsState` and MUST NOT resolve `projectName` in the guest. The service MUST resolve the card project or the explicitly configured board `defaultProjectId` before starting the session. If neither exists, the start MUST fail with `Project is required to start` and MUST leave the card in `triage`. Agent decompose child project assignment MUST keep the living composite inherit rules.
 
 #### Scenario: Projects not ready blocks decompose generate
 
-- **WHEN** the user activates «Decompose» while projects status is `loading` or `error`
-- **THEN** no `host.generate` call occurs, an error is shown, and the card stays in `triage`
+- **WHEN** the user activates «Decompose» while guest projects status is `loading` or `error`
+- **THEN** no `host.generate` call occurs, the guest posts `/v1/triage/run`, and a missing card/default project rejects with `Project is required to start`
 
 #### Scenario: Ambiguous project name rejects apply
 
-- **WHEN** decompose JSON includes `projectName: "Alpha"` and ready projects contain zero or two entries named `Alpha`
-- **THEN** no apply runs, an explicit error is shown, and the card stays in `triage`
+- **WHEN** `decomposeTriageCard` includes a child project that does not resolve to exactly one board project
+- **THEN** no successful decompose write occurs and the card stays in `triage`
 
 ---
 
@@ -128,7 +128,7 @@ Ordinary `kind: 'decompose'` MUST require non-empty children, valid indexes and 
 
 ### Requirement: Auto-decompose board setting and create-only trigger
 
-`BoardState.autoDecompose` MUST be stored only as `true` when the key is set and MUST be omitted when unset (never `false`). Wire `setBoardAutoDecompose` with `{ enabled: boolean }` MUST set or omit the key and append `board.auto_decompose_set`. The dispatcher, claim selection, and service triage start MUST NOT read `autoDecompose`. Guest code MUST NOT call `host.generate` because a card was created in `triage` or because the surface loaded triage cards. Moving a card into `triage` MUST NOT call `host.generate` for auto-decompose. Manual «Specify» and «Decompose» MUST still use guest `host.generate` and the composite apply path.
+`BoardState.autoDecompose` MUST be stored only as `true` when the key is set and MUST be omitted when unset (never `false`). Wire `setBoardAutoDecompose` with `{ enabled: boolean }` MUST set or omit the key and append `board.auto_decompose_set`. The dispatcher, claim selection, and service triage start MUST NOT read `autoDecompose`. Guest code MUST NOT call `host.generate` because a card was created in `triage` or because the surface loaded triage cards. Moving a card into `triage` MUST NOT call `host.generate` for auto-decompose. Manual «Specify» and «Decompose» MUST start a service triage session through `POST /v1/triage/run` and MUST NOT use guest `host.generate`.
 
 #### Scenario: Omitted flag does not block service triage
 
@@ -165,11 +165,16 @@ Ordinary `kind: 'decompose'` MUST require non-empty children, valid indexes and 
 - **WHEN** an existing non-triage card is moved into `triage` while `autoDecompose` is true
 - **THEN** no `host.generate` for auto-decompose runs for that card
 
+#### Scenario: Manual button does not generate
+
+- **WHEN** the user activates «Specify» on a triage card
+- **THEN** the guest does not call `host.generate` and the service start path runs instead
+
 ---
 
 ### Requirement: Triage UI on both surfaces
 
-When detail shows a card with `columnId === 'triage'`, both panel and page MUST render `section.card-triage` with buttons «Specify» and «Decompose» after `div.card-detail-description` (description comes early in detail). While generate+apply is in flight for that card, both buttons MUST be disabled and `holdsDrafts` MUST treat triage busy as holding the detail. Closing detail or switching cards MUST clear triage busy and abandon the in-flight result (await-only; no late-generate apply). Errors and no-op notices MUST render in the section.
+When detail shows a card with `columnId === 'triage'`, both panel and page MUST render `section.card-triage` with buttons «Specify» and «Decompose» after `div.card-detail-description`. Activating either button MUST NOT set a triage busy flag, MUST NOT disable the rest of the surface, and MUST NOT hold detail against Escape, Close, or card press. While `triageAgentPending` is true or the triage card has `assigneeSessionId`, the section MUST keep both buttons disabled for that card only. Closing detail or switching cards MUST leave the service session running. Start errors and `triageAgentError` MUST render in the section.
 
 #### Scenario: Triage buttons only on triage cards
 
@@ -178,24 +183,24 @@ When detail shows a card with `columnId === 'triage'`, both panel and page MUST 
 
 #### Scenario: Busy holds detail across live reload
 
-- **WHEN** «Specify» is in flight and a foreign `board-changed` reloads the document while the card remains in `triage`
-- **THEN** the detail panel for that card stays open with busy state preserved
+- **WHEN** «Specify» was accepted and a foreign `board-changed` reloads the document while the card remains in `triage`
+- **THEN** the detail panel for that card stays open, the rest of the surface stays interactive, and no guest generate busy lock is restored
 
 ---
 
 ### Requirement: Guest tempId to childIndex map and decompose link validation
 
-For `kind: 'decompose'` model JSON, each child entry MUST include a non-blank `tempId` string unique within the `children` array. The guest MUST map each distinct `tempId` to the zero-based index of that child in array order before building service wire `links`. Each link entry MUST use either `parentCardId` equal to the triage parent card id and/or `parentChildIndex` / `childIndex` indices validated against `children.length`. Out-of-range indexes, duplicate `tempId` values, links referencing unknown `tempId`, or links with no resolvable parent endpoint MUST surface a named validation error with no `host.generate` retry and no apply. Service-side validation of the same rules MUST use the same named error messages for tool and guest parity.
+Service-side validation of decompose children and links MUST keep the living named error messages for tool parity. Guest «Decompose» MUST NOT parse model JSON and MUST NOT map `tempId` values.
 
 #### Scenario: Duplicate tempId rejects before apply
 
-- **WHEN** decompose JSON has two children sharing `tempId: "a"`
-- **THEN** the guest shows a named link/child validation error and no service apply runs
+- **WHEN** a decompose apply carries two children that collide on the same child identity
+- **THEN** the service shows a named link/child validation error and no write runs
 
 #### Scenario: Link childIndex out of range rejects
 
-- **WHEN** decompose JSON has one child and a link with `childIndex: 1`
-- **THEN** validation fails with a named error and no apply runs
+- **WHEN** decompose apply has one child and a link with `childIndex: 1`
+- **THEN** validation fails with a named error and no apply write runs
 
 ---
 
@@ -233,18 +238,18 @@ Composite expansion for `specifyTriageCard` and `decomposeTriageCard` MUST run o
 
 ### Requirement: Guest surfaces triage_children_already_created notice
 
-When `POST /v1/apply` returns HTTP 200 with top-level `notice: 'triage_children_already_created'` and unchanged board/events bytes, guest «Decompose» (manual) MUST render that notice verbatim in `section.card-triage` without treating it as an error, MUST NOT repaint away busy until the flow settles, and MUST NOT call `renderer.setEvents` when the response events equal the prior document events. Auto-decompose idempotent no-op MUST surface the same notice when the user later opens detail for that card only if the orchestration retained the notice; otherwise the no-op MUST still avoid a false error state.
+When a later document reload shows that a triage card already has `triageDecomposedChildIds`, the guest MUST NOT treat that as a generate/apply error. If `POST /v1/apply` is used by a non-button caller and returns HTTP 200 with top-level `notice: 'triage_children_already_created'`, that caller MUST keep the living no-write behavior. Manual «Decompose» MUST NOT wait on that apply.
 
 #### Scenario: Manual decompose no-op shows notice
 
-- **WHEN** «Decompose» completes with service `notice: 'triage_children_already_created'`
-- **THEN** `section.card-triage` shows that notice text and no error styling
+- **WHEN** a later `decomposeTriageCard` apply completes with service `notice: 'triage_children_already_created'`
+- **THEN** the living no-write notice behavior holds, and manual «Decompose» itself does not wait on that guest apply
 
 ---
 
 ### Requirement: Closed surface and slug change reset known triage seed
 
-The guest MUST NOT keep a per-slug seed of triage ids for the purpose of starting decompose. Closing the surface, opening it again, or changing `kanban-flow.selected-board-slug` MUST NOT start `host.generate` for cards already in `triage`. Service claim catch-up on process start is specified by `board-dispatcher` and MUST NOT depend on a surface being open.
+The guest MUST NOT keep a per-slug seed of triage ids for the purpose of starting decompose. Closing the surface, opening it again, or changing `kanban-flow.selected-board-slug` MUST NOT start `host.generate` and MUST NOT by itself call `POST /v1/triage/run`. A session already started by a previous button click or by dispatcher claim MUST keep running. Service claim catch-up on process start is specified by `board-dispatcher` and MUST NOT depend on a surface being open.
 
 #### Scenario: Re-open does not generate for existing triage
 
@@ -266,22 +271,16 @@ The guest MUST NOT keep a per-slug seed of triage ids for the purpose of startin
 - **WHEN** the user switches selected board from `default` to `ops`
 - **THEN** the guest does not start `host.generate` from triage ids of either board
 
----
+#### Scenario: Re-open does not cancel a started manual run
 
-### Requirement: Generate prompts include card identity and body
-
-Guest system prompts for «Specify» and «Decompose» MUST include the target card’s `id`, `title`, and `description` fields verbatim from the painted board state (after any in-flight edit drafts are ignored). Prompts MUST NOT omit `id`. Empty or whitespace-only `description` MUST still be sent as an empty string in the prompt body for specify flows.
-
-#### Scenario: Specify prompt carries id title description
-
-- **WHEN** «Specify» runs for card `c1` with title `T` and description `""`
-- **THEN** the `host.generate` request system prompt includes `c1`, `T`, and an empty description section
+- **WHEN** «Specify» was accepted for `t`, the surface closes, and the board is opened again
+- **THEN** the existing triage session for `t` is still attached or pending
 
 ---
 
 ### Requirement: Empty description allowed for specify
 
-`specifyTriageCard`, decompose `kind: 'specify'`, and `kanban_clarify` MUST accept blank or whitespace-only `description` on the wire when `title` is non-blank after trim; domain `updateCard` inside the chain MUST persist `description` as given (including `""`). Only blank `title` MUST reject with `Card title is required`. Guest «Specify» parse success with empty description MUST still apply the composite chain.
+`specifyTriageCard`, decompose `kind: 'specify'`, and `kanban_clarify` MUST accept blank or whitespace-only `description` on the wire when `title` is non-blank after trim; domain `updateCard` inside the chain MUST persist `description` as given (including `""`). Only blank `title` MUST reject with `Card title is required`. Manual «Specify» MUST NOT parse guest model JSON.
 
 #### Scenario: Specify with empty description applies
 
@@ -343,16 +342,21 @@ Specify/decompose commands that rewrite an existing triage card MUST preserve th
 
 ### Requirement: Triage preserves goal fields and stays guest-LLM
 
-Specify/decompose and related triage expands MUST preserve `goal`, `goalMoveLimit`, and goal runtime fields on surviving cards via spread. Triage MUST continue to use guest `generateText` only; goal-loop MUST reuse that adapter and MUST NOT add a service LLM.
+Specify/decompose and related triage expands MUST preserve `goal`, `goalMoveLimit`, and goal runtime fields on surviving cards via spread. Triage button clicks MUST NOT add a service LLM. Goal-loop MUST reuse `generateText` and MUST NOT add a service LLM.
 
 #### Scenario: Specify preserves goal flag
 
 - **WHEN** a `triage` card with `goal: true` is specified to `todo`
 - **THEN** the card still has `goal: true`
 
+#### Scenario: Manual triage does not add a service model call
+
+- **WHEN** «Decompose» starts through `/v1/triage/run`
+- **THEN** the service starts a session and does not call `host.generate`
+
 ### Requirement: Swarm reuses triage project resolution helpers
 
-Swarm guest project gating MUST reuse `resolveProjectName` and the same ProjectsState not-ready Error strings as triage decompose. Triage specify/decompose behavior MUST NOT change in this slice beyond sharing those helpers.
+Swarm guest project gating MUST reuse `resolveProjectName` and the same ProjectsState not-ready Error strings. Manual triage specify/decompose MUST NOT use that guest generate gate.
 
 #### Scenario: Shared ambiguous project error text
 
@@ -386,67 +390,6 @@ Specify and Decompose MUST remain activatable and MUST use variants that stay re
 
 - **WHEN** a triage action fails with a message
 - **THEN** the error node has `role="alert"` and uses error-text styling
-
-### Requirement: Specify prompt teaches idea to task transformation
-
-The guest «Specify» system prompt MUST instruct the model to turn the card's idea into a ready-to-work task. It MUST require a short specific `title` and a markdown `description` containing exactly the sections `## Goal`, `## Scope`, `## Out of scope`, `## Acceptance criteria` in that order. It MUST forbid inventing requirements, technologies, files, deadlines or numbers that the idea does not imply, MUST require stating assumptions explicitly when the idea is thin, MUST require preserving details already present in the card description, and MUST require writing `title` and `description` in the language of the idea. It MUST still require raw JSON `{"title":"...","description":"..."}` only, and MUST still include the card `id`, `title` and `description` verbatim in a single identity/body block without duplicating the full card body elsewhere.
-
-#### Scenario: Specify system prompt carries instructions and card
-
-- **WHEN** the Specify system prompt is built for card `c1` titled `Add export` with description `""`
-- **THEN** it contains the four section headings in order, the no-invention rule, the language rule, the raw JSON shape, `c1`, `Add export`, and an empty description line without a second full paste of the card body
-
-#### Scenario: Specify prompt names four sections without card duplicate
-
-- **WHEN** specify generate prompts are built for a triage card
-- **THEN** the prompt requires the four sections and does not paste a second full copy of the card description beyond the single identity/body block
-
----
-
-### Requirement: Decompose prompt teaches splitting and links
-
-The guest «Decompose» system prompt MUST instruct the model to either answer `kind: "specify"` when the task is a single piece of work, or `kind: "decompose"` with the fewest children that cover the whole task, each small and verifiable on its own. It MUST define that a parent cannot be finished before its children and that the target card is the parent. It MUST require every child to have a unique `tempId`, an imperative `title`, a `description` stating what to do and how completion is verified, and a link `{childTempId, parentCardId}` to the target card. It MUST explain that when child B needs child A finished first, the model emits `{childTempId: A, parentTempId: B}`, that only real dependencies are linked and cycles are forbidden. It MUST state that each child worker will not see the parent’s session context and MUST give one explicit example of dependency direction between children. It MUST require `parent` to be `{}`, MUST require raw JSON only in the two accepted shapes, and MUST require writing titles and descriptions in the language of the idea. It MUST include the card `id`, `title` and `description` verbatim and MUST list ready project names per the living requirement.
-
-#### Scenario: Decompose system prompt carries instructions and card
-
-- **WHEN** the Decompose system prompt is built for card `c1`
-- **THEN** it contains the parent/child definition, the atomic `kind: "specify"` fallback, the `parentCardId` link rule, the sibling `parentTempId` rule, the two JSON shapes, child isolation from parent session context, one dependency-direction example, and `c1`
-
-#### Scenario: Decompose prompt mentions child isolation and dependency direction
-
-- **WHEN** decompose generate prompts are built
-- **THEN** the text states that child workers lack parent context and includes one dependency-direction example
----
-
-### Requirement: Decompose prompt lists ready project names
-
-The guest «Decompose» system prompt MUST list the `name` of every project in the ready projects list passed to the builder and MUST state that `projectName` must be exactly one of those names or omitted. When the list is empty the prompt MUST state that no projects are available and `projectName` must be omitted. The existing projects gate and exact-name resolution MUST remain the enforcement.
-
-#### Scenario: Project names appear in the prompt
-
-- **WHEN** the Decompose system prompt is built with projects named `Alpha` and `Beta`
-- **THEN** it lists `Alpha` and `Beta` and requires `projectName` to be one of them or omitted
-
-#### Scenario: Empty project list forbids projectName
-
-- **WHEN** the Decompose system prompt is built with no projects
-- **THEN** it states no projects are available and `projectName` must be omitted
-
----
-
-### Requirement: Triage user prompt is never empty
-
-The `prompt` passed to `host.generate` for «Specify», «Decompose» and auto-decompose MUST be built from the card `title` and `description`, MUST contain a `Title:` line and a `Description:` line (the description line is present even when the description is empty), and MUST therefore be a non-empty string for every card. Product code MUST NOT pass `card.description` alone as the prompt.
-
-#### Scenario: Fresh card with empty description sends a non-empty prompt
-
-- **WHEN** «Specify» runs for a card with title `Add export` and description `""`
-- **THEN** the `host.generate` request `prompt` contains `Title: Add export` and a `Description:` line and is not empty
-
-#### Scenario: Decompose sends the same user prompt shape
-
-- **WHEN** «Decompose» runs for a card with title `Add export` and description `""` and projects are ready
-- **THEN** the `host.generate` request `prompt` equals the Specify user prompt for the same card
 
 ### Requirement: Triage restores executable work on the original card
 
@@ -485,3 +428,22 @@ Terminal `decomposeTriageCard` with `kind: 'repair'` MUST identify the claim, ob
 
 - **WHEN** a proposed child repeats the failed work with the same inputs and output under another title
 - **THEN** the unchanged assignment is rejected before creation and the agent can report the unresolved obstacle
+
+### Requirement: Manual Specify and Decompose start a service triage session
+
+Guest «Specify» and «Decompose» on panel and page MUST NOT call `host.generate`, MUST NOT parse model JSON, and MUST NOT apply `specifyTriageCard` or `decomposeTriageCard` from the button handler. Each click MUST `POST /v1/triage/run` with `{ boardSlug, cardId, mode }` where `mode` is `specify` for «Specify» and `decompose` for «Decompose». The guest MUST return after that HTTP response and MUST NOT await the agent turn. Closing detail, closing the surface, switching cards, or switching boards MUST NOT stop the started session and MUST NOT discard a later agent apply. Goal-loop MAY still call `generateText`. The service and plugin MUST NEVER call a model.
+
+#### Scenario: Specify click posts triage run and does not generate
+
+- **WHEN** the user activates «Specify» on triage card `t`
+- **THEN** the guest sends `POST /v1/triage/run` with `mode` `specify` and does not call `host.generate`
+
+#### Scenario: Decompose click posts triage run and does not generate
+
+- **WHEN** the user activates «Decompose» on triage card `t`
+- **THEN** the guest sends `POST /v1/triage/run` with `mode` `decompose` and does not call `host.generate`
+
+#### Scenario: Closed surface does not stop a started run
+
+- **WHEN** «Decompose» has been accepted for card `t` and the surface then closes
+- **THEN** the service session for `t` keeps running and a later successful `kanban_decompose` still writes the board

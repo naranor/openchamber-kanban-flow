@@ -47,6 +47,7 @@ export {
   buildReviewAgentPrompt,
   buildSessionStartPrompt,
   buildSessionStartPromptWithPin,
+  buildSpecifyTriageAgentPrompt,
   buildTriageAgentPrompt,
   type CardAttachment,
   type CardComment,

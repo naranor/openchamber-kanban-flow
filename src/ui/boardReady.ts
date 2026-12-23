@@ -1,7 +1,6 @@
 import {
   GUEST_ATTACH_TEXT_MAX,
   GUEST_ATTACH_TITLE_MAX,
-  HostRequestError,
   type GuestSessionsSnapshot,
   type HostClient,
   type JsonValue,
@@ -17,15 +16,7 @@ import {
   validateCardReadyToStart,
   verifyReturnedWorktreeDirectory,
 } from '../domain/index.ts';
-import {
-  buildDecomposeSystemPrompt,
-  buildSpecifySystemPrompt,
-  buildTriageUserPrompt,
-  parseDecomposeModelText,
-  parseSpecifyModelText,
-  resolveProjectName,
-} from '../domain/triageGuest.ts';
-import { generateText } from '../host/generate.ts';
+import { resolveProjectName } from '../domain/triageGuest.ts';
 import { runGoalLoop } from './goalLoop.ts';
 import { projectCatalogBody } from '../host/projectCatalogBody.ts';
 import { type ProjectsState, subscribeHostProjects } from '../host/projects.ts';
@@ -487,6 +478,26 @@ export function createBoardReady(
     return run;
   }
 
+  async function runManualTriage(cardId: string, mode: 'specify' | 'decompose'): Promise<void> {
+    const host = latestHost;
+    if (host === undefined) {
+      throw new Error('Host is not ready');
+    }
+    const payload = await serviceRequest(host, 'POST', '/v1/triage/run', {
+      boardSlug: selectedBoardSlug,
+      cardId,
+      mode,
+    });
+    const document = parseServiceDocument(payload);
+    if (host !== latestHost) {
+      return;
+    }
+    currentBoard = document.board;
+    currentEvents = document.events;
+    renderer.setEvents(document.events);
+    renderer.renderBoard(document.board, handlers);
+  }
+
   const handlers: BoardHandlers = {
     onCreateCard: (columnId, title) =>
       applyAndSave(() => ({
@@ -933,37 +944,7 @@ export function createBoardReady(
       return document.board;
     },
     onTriageSpecify: async (cardId) => {
-      const host = latestHost;
-      if (host === undefined) {
-        throw new Error('Host is not ready');
-      }
-      const board = currentBoard ?? (await loadServiceDocument(host)).board;
-      const card = board.tasks.find((task) => task.id === cardId);
-      if (card === undefined) {
-        throw new Error(`Card not found: ${cardId}`);
-      }
-      try {
-        const generated = await generateText(host, {
-          prompt: buildTriageUserPrompt(card),
-          system: buildSpecifySystemPrompt(card),
-        });
-        const parsed = parseSpecifyModelText(generated.text);
-        await applyTriageCommand(cardId, {
-          type: 'specifyTriageCard',
-          input: { cardId, title: parsed.title, description: parsed.description },
-        });
-        // specifyTriageCard stamps triageSpecified but stays in triage (agent needs
-        // that for clarify→decompose). Guest Specify still lands in todo.
-        await applyTriageCommand(cardId, {
-          type: 'leaveTriageToTodo',
-          input: { id: cardId },
-        });
-      } catch (reason) {
-        if (reason instanceof HostRequestError) {
-          throw new Error(reason.message);
-        }
-        throw reason;
-      }
+      await runManualTriage(cardId, 'specify');
     },
     onApplySwarmTemplate: async (input) => {
       const host = latestHost;
@@ -1004,54 +985,7 @@ export function createBoardReady(
       );
     },
     onTriageDecompose: async (cardId) => {
-      const host = latestHost;
-      if (host === undefined) {
-        throw new Error('Host is not ready');
-      }
-      if (latestProjects.status !== 'ready') {
-        throw new Error(
-          latestProjects.status === 'loading'
-            ? 'Projects are still loading'
-            : latestProjects.message,
-        );
-      }
-      const board = currentBoard ?? (await loadServiceDocument(host)).board;
-      const card = board.tasks.find((task) => task.id === cardId);
-      if (card === undefined) {
-        throw new Error(`Card not found: ${cardId}`);
-      }
-      try {
-        const generated = await generateText(host, {
-          prompt: buildTriageUserPrompt(card),
-          system: buildDecomposeSystemPrompt(card, latestProjects.projects),
-        });
-        const parsed = parseDecomposeModelText(generated.text, cardId, latestProjects.projects);
-        if (parsed.kind === 'specify') {
-          await applyTriageCommand(cardId, {
-            type: 'specifyTriageCard',
-            input: { cardId, title: parsed.title, description: parsed.description },
-          });
-          await applyTriageCommand(cardId, {
-            type: 'leaveTriageToTodo',
-            input: { id: cardId },
-          });
-          return;
-        }
-        await applyTriageCommand(cardId, {
-          type: 'decomposeTriageCard',
-          input: {
-            cardId,
-            kind: 'decompose',
-            children: parsed.children,
-            links: parsed.links,
-          },
-        });
-      } catch (reason) {
-        if (reason instanceof HostRequestError) {
-          throw new Error(reason.message);
-        }
-        throw reason;
-      }
+      await runManualTriage(cardId, 'decompose');
     },
   };
 
@@ -1084,45 +1018,6 @@ export function createBoardReady(
         goalCatchUps.delete(key);
       }
     }
-  }
-
-  async function applyTriageCommand(cardId: string, command: BoardWireCommand): Promise<void> {
-    const run = tail.then(async () => {
-      const host = latestHost;
-      if (host === undefined) {
-        throw new Error('Host is not ready');
-      }
-      const payload = (await serviceRequest(host, 'POST', '/v1/apply', {
-        boardSlug: selectedBoardSlug,
-        command,
-      })) as unknown;
-      const outcome = parseServiceDocument(payload);
-      if (host === latestHost) {
-        current += 1;
-        if (commandEventChanged(outcome.events)) {
-          currentEvents = outcome.events;
-          renderer.setEvents(outcome.events);
-        }
-        currentBoard = outcome.board;
-        renderer.renderBoard(outcome.board, handlers);
-        if (deps.surface === 'panel') {
-          await afterSelectedBoardPaint(host, outcome.board, {
-            advanceCursorSlug: selectedBoardSlug,
-            advancedEvents: outcome.events,
-          });
-        } else {
-          await resyncSessionSubscriptions(host, outcome.board);
-        }
-        if (outcome.notice !== undefined) {
-          renderer.setTriageNotice(cardId, outcome.notice);
-        }
-      }
-    });
-    tail = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    await run;
   }
 
   async function ready(host: HostClient): Promise<void> {

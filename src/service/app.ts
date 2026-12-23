@@ -15,8 +15,11 @@ import {
   type BoardState,
   boardDocumentResponse,
   boardsListResponse,
+  beginTriageAgentClaim,
   buildGoalContinuePrompt,
   buildSessionStartPromptWithPin,
+  buildSpecifyTriageAgentPrompt,
+  buildTriageAgentPrompt,
   type ColumnId,
   type CompletionHandoff,
   cardHasPrGate,
@@ -42,6 +45,7 @@ import {
   resolveReviewPolicy,
   resolveRootWorktree,
   resolveSessionStartModel,
+  setCardAssignee,
   type SetBoardFiltersInput,
   stampEventSeqs,
   type TaskCard,
@@ -3280,6 +3284,240 @@ export function createServiceApp(options: ServiceAppOptions): ServiceApp {
     return applied;
   }
 
+  function triageRunStatus(message: string): number {
+    if (message.startsWith('Board not found:') || message.startsWith('Card not found:')) {
+      return 404;
+    }
+    return 400;
+  }
+
+  function manualTriageProjectId(board: BoardState, card: TaskCard): string | undefined {
+    if (card.assigneeProjectId !== undefined) {
+      return card.assigneeProjectId;
+    }
+    const fallback = board.defaultProjectId;
+    if (fallback === undefined || fallback.trim() === '') {
+      return undefined;
+    }
+    return fallback;
+  }
+
+  async function handleManualTriageRun(request: ServiceRequest): Promise<ServiceResponse> {
+    if (!isRecord(request.body)) {
+      return errorResponse(400, 'Invalid apply wire');
+    }
+    const body = request.body;
+    const keys = Object.keys(body);
+    if (
+      keys.some((key) => key !== 'boardSlug' && key !== 'cardId' && key !== 'mode') ||
+      !('boardSlug' in body) ||
+      typeof body.boardSlug !== 'string' ||
+      !('cardId' in body) ||
+      typeof body.cardId !== 'string' ||
+      !('mode' in body) ||
+      (body.mode !== 'specify' && body.mode !== 'decompose')
+    ) {
+      if (
+        !('boardSlug' in body) ||
+        typeof body.boardSlug !== 'string' ||
+        body.boardSlug.trim() === ''
+      ) {
+        return errorResponse(400, 'boardSlug is required');
+      }
+      return errorResponse(400, 'Invalid apply wire');
+    }
+    const boardSlug = body.boardSlug.trim();
+    if (boardSlug === '') {
+      return errorResponse(400, 'boardSlug is required');
+    }
+    const cardId = body.cardId.trim();
+    if (cardId === '') {
+      return errorResponse(400, 'Card not found: ');
+    }
+    const mode = body.mode;
+    if (options.startServiceSession === undefined) {
+      return errorResponse(500, 'Session start is unavailable');
+    }
+    const startServiceSession = options.startServiceSession;
+    type PreparedManualTriage = {
+      readonly prompt: string;
+      readonly projectId: string;
+      readonly title: string;
+      readonly model?: string;
+      readonly hostCallTimeoutMs?: number;
+      readonly prepared: PreparedClaim;
+    };
+    let prepared: PreparedManualTriage | ServiceResponse;
+    try {
+      prepared = await enqueue(async () => {
+        const catalog = await openCatalog();
+        if (catalog === undefined) {
+          return errorResponse(404, MISSING_DOCUMENT);
+        }
+        const entry = requireActiveBoardEntry(catalog, boardSlug);
+        const card = entry.board.tasks.find((task) => task.id === cardId);
+        if (card === undefined) {
+          throw new Error(`Card not found: ${cardId}`);
+        }
+        if (card.columnId !== 'triage') {
+          throw new Error(`Card is not in triage: ${cardId}`);
+        }
+        if (card.triageAgentPending === true || card.assigneeSessionId !== undefined) {
+          throw new Error(`Triage is already running: ${cardId}`);
+        }
+        const projectId = manualTriageProjectId(entry.board, card);
+        if (projectId === undefined) {
+          throw new Error('Project is required to start');
+        }
+        let board = entry.board;
+        let events = [...entry.events];
+        if (card.assigneeProjectId === undefined) {
+          board = setCardAssignee(board, {
+            id: cardId,
+            projectId,
+            nowIso: options.nowIso(),
+          });
+          events = [
+            ...events,
+            ...stampEventSeqs(events.length, [
+              {
+                kind: 'card.assigned',
+                cardId,
+                projectId,
+                timestamp: options.nowIso(),
+              },
+            ]),
+          ];
+        }
+        const current = board.tasks.find((task) => task.id === cardId);
+        if (current === undefined) {
+          throw new Error(`Card not found: ${cardId}`);
+        }
+        const prompt =
+          mode === 'specify'
+            ? buildSpecifyTriageAgentPrompt(current, boardSlug)
+            : buildTriageAgentPrompt(current, boardSlug);
+        const model = resolveSessionStartModel(current);
+        assertGuestStartBounds({
+          prompt,
+          projectId,
+          title: current.title,
+          ...(model === undefined ? {} : { model }),
+        });
+        const claimed = beginTriageAgentClaim(board, {
+          id: cardId,
+          nowIso: options.nowIso(),
+        });
+        await writeBoardEntry(boardSlug, claimed, events);
+        const preparedClaim: PreparedClaim = {
+          kind: 'triage',
+          cardId,
+          projectId,
+          title: current.title,
+          prompt,
+          ...(model === undefined ? {} : { model }),
+          ...(board.hostCallTimeoutMs === undefined
+            ? {}
+            : { hostCallTimeoutMs: board.hostCallTimeoutMs }),
+        };
+        return {
+          prompt,
+          projectId,
+          title: current.title,
+          ...(model === undefined ? {} : { model }),
+          ...(board.hostCallTimeoutMs === undefined
+            ? {}
+            : { hostCallTimeoutMs: board.hostCallTimeoutMs }),
+          prepared: preparedClaim,
+        };
+      });
+    } catch (reason) {
+      const message = messageOf(reason);
+      return errorResponse(triageRunStatus(message), message);
+    }
+    if ('status' in prepared) {
+      return prepared;
+    }
+    inFlightClaimIds.add(cardId);
+    try {
+      let started: { readonly sessionId: string; readonly directory: string | null };
+      try {
+        started = await hostCall(prepared.hostCallTimeoutMs, () =>
+          startServiceSession({
+            prompt: prepared.prompt,
+            projectId: prepared.projectId,
+            title: prepared.title,
+            ...(prepared.model === undefined ? {} : { model: prepared.model }),
+          }),
+        );
+      } catch (reason) {
+        await enqueue(async () => {
+          const catalog = await openCatalog();
+          if (catalog === undefined) {
+            return;
+          }
+          const entry = catalog.boards.find(
+            (board) => board.slug === boardSlug && board.archived !== true,
+          );
+          if (entry === undefined) {
+            return;
+          }
+          const failed = applyHostStartFailure(
+            entry.board,
+            entry.events,
+            cardId,
+            reason,
+            options.nowIso(),
+          );
+          if (failed.mutated) {
+            await writeBoardEntry(boardSlug, failed.board, failed.events);
+          }
+        });
+        return errorResponse(400, messageOf(reason));
+      }
+      let raceSkipped = false;
+      await enqueue(async () => {
+        const catalog = await openCatalog();
+        if (catalog === undefined) {
+          return;
+        }
+        const entry = catalog.boards.find(
+          (board) => board.slug === boardSlug && board.archived !== true,
+        );
+        if (entry === undefined) {
+          return;
+        }
+        const committed = commitClaimAfterStart({
+          board: entry.board,
+          events: entry.events,
+          prepared: prepared.prepared,
+          started,
+          nowIso: options.nowIso(),
+        });
+        raceSkipped = committed.raceSkipped;
+        if (committed.mutated) {
+          await writeBoardEntry(boardSlug, committed.board, committed.events);
+        }
+      });
+      if (raceSkipped) {
+        await bestEffortStop(
+          started.sessionId,
+          prepared.hostCallTimeoutMs,
+          'after manual triage race skip',
+        );
+        return errorResponse(400, `Triage is already running: ${cardId}`);
+      }
+      const catalog = await enqueue(async () => openCatalog());
+      if (catalog === undefined) {
+        return errorResponse(404, MISSING_DOCUMENT);
+      }
+      const entry = requireActiveBoardEntry(catalog, boardSlug);
+      return response(200, boardDocumentResponse(entry));
+    } finally {
+      inFlightClaimIds.delete(cardId);
+    }
+  }
+
   async function handle(request: ServiceRequest): Promise<ServiceResponse> {
     if (request.query === undefined && request.path.includes('?')) {
       const [pathValue, queryText] = request.path.split('?', 2);
@@ -3923,6 +4161,9 @@ export function createServiceApp(options: ServiceAppOptions): ServiceApp {
       } catch (reason) {
         return errorResponse(400, messageOf(reason));
       }
+    }
+    if (request.method === 'POST' && request.path === '/v1/triage/run') {
+      return handleManualTriageRun(request);
     }
     if (request.method === 'POST' && request.path === '/v1/dispatcher/tick') {
       const body = isRecord(request.body) ? request.body : {};
