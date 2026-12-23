@@ -10,38 +10,62 @@ beforeAll(installDom);
 const P1: GuestProject = { id: 'p1', name: 'App', directory: '/app' };
 
 describe('triage prompt guest wiring', () => {
-  test('Specify sends non-empty user prompt and dedicated system prompt', async () => {
-    const card = { ...seedCard('triage-card', 'triage', 'Add export'), description: '' };
+  test('Specify posts /v1/triage/run and does not generate', async () => {
+    const card = {
+      ...seedCard('triage-card', 'triage', 'Add export', undefined, 'p1'),
+      description: '',
+    };
     const fake = fakeHost(new Map([[BOARD_STORAGE_KEY, serializeBoardState(boardOf(card))]]), [P1]);
-    fake.nextGenerate(() => Promise.resolve({ text: '{"title":"Add export","description":""}' }));
     const { root } = await mountBoard(fake, { ...counterDeps() });
     cardNode(root, 'triage-card').click();
     panelButton(root, 'Specify').click();
     await settle();
     await settle();
-    const request = fake.generateRequests[0];
-    expect(request?.prompt).toBe('Title: Add export\nDescription: ');
-    expect(request?.system).toContain('## Acceptance criteria');
-    expect(request?.system).toContain('Card id: triage-card');
+    expect(fake.generateRequests).toHaveLength(0);
+    const run = fake.serviceRequests.find((request) => request.path === '/v1/triage/run');
+    expect(run?.method).toBe('POST');
+    expect(JSON.parse(run?.body ?? '{}')).toEqual({
+      boardSlug: 'default',
+      cardId: 'triage-card',
+      mode: 'specify',
+    });
   });
 
-  test('Decompose sends same user prompt and lists ready projects', async () => {
-    const card = { ...seedCard('triage-card', 'triage', 'Add export'), description: '' };
+  test('Decompose posts /v1/triage/run and does not generate', async () => {
+    const card = {
+      ...seedCard('triage-card', 'triage', 'Add export', undefined, 'p1'),
+      description: '',
+    };
     const fake = fakeHost(new Map([[BOARD_STORAGE_KEY, serializeBoardState(boardOf(card))]]), [P1]);
-    fake.nextGenerate(() =>
-      Promise.resolve({
-        text: '{"kind":"specify","title":"Add export","description":""}',
-      }),
-    );
     const { root } = await mountBoard(fake, { ...counterDeps() });
     cardNode(root, 'triage-card').click();
     panelButton(root, 'Decompose').click();
     await settle();
     await settle();
-    const request = fake.generateRequests[0];
-    expect(request?.prompt).toBe('Title: Add export\nDescription: ');
-    expect(request?.system).toContain('Available projects');
-    expect(request?.system).toContain('- App');
-    expect(request?.system).toContain('Card id: triage-card');
+    expect(fake.generateRequests).toHaveLength(0);
+    const run = fake.serviceRequests.find((request) => request.path === '/v1/triage/run');
+    expect(run?.method).toBe('POST');
+    expect(JSON.parse(run?.body ?? '{}')).toEqual({
+      boardSlug: 'default',
+      cardId: 'triage-card',
+      mode: 'decompose',
+    });
+  });
+
+  test('Specify reload keeps detail open and Escape still closes it', async () => {
+    const card = seedCard('triage-card', 'triage', 'Add export', undefined, 'p1');
+    const fake = fakeHost(new Map([[BOARD_STORAGE_KEY, serializeBoardState(boardOf(card))]]), [P1]);
+    const { root } = await mountBoard(fake, { ...counterDeps() });
+    cardNode(root, 'triage-card').click();
+    panelButton(root, 'Specify').click();
+    await settle();
+    await settle();
+    fake.emitServiceEvent('kanban-flow.board-changed', { at: '2026-12-23T12:00:00.000Z' });
+    await settle();
+    await settle();
+    expect(root.querySelector('section.card-detail')).not.toBeNull();
+    expect(fake.generateRequests).toHaveLength(0);
+    root.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(root.querySelector('section.card-detail')).toBeNull();
   });
 });

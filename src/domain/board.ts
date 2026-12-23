@@ -2921,6 +2921,13 @@ export function buildTriageAgentPrompt(card: TaskCard, boardSlug: string): strin
   ].join('\n\n');
 }
 
+export function buildSpecifyTriageAgentPrompt(card: TaskCard, boardSlug: string): string {
+  return [
+    buildTriageAgentPrompt(card, boardSlug),
+    'This run MUST NOT create children and MUST finish by clarifying the same card.',
+  ].join('\n\n');
+}
+
 export function buildSessionStartPromptWithPin(
   board: BoardState,
   card: TaskCard,
