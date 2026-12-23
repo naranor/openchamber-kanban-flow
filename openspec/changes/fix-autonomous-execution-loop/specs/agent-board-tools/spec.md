@@ -160,6 +160,20 @@ Apply and attachment writes MUST forward the non-blank `callerSessionId` and rev
 
 ## ADDED Requirements
 
+### Requirement: Create tools carry an explicit worktree request
+
+`kanban_create` and `kanban_create_graph` descriptions MUST tell the orchestrator to decide whether the new card needs a separate worktree and, when it does, to pass that request as an explicit parameter. The tools MUST accept optional `worktree: true` on `kanban_create` and on each `kanban_create_graph` node. Omission MUST mean no separate worktree was requested. The plugin MUST forward the parameter and MUST NOT invent a directory.
+
+#### Scenario: Orchestrator requests a separate worktree
+
+- **WHEN** the orchestrator creates a card with `worktree: true`
+- **THEN** the create call carries that request and a later start uses the confirmed directory returned for it
+
+#### Scenario: Create without a worktree request
+
+- **WHEN** the orchestrator omits `worktree`
+- **THEN** the card is created without provisioning a separate working copy
+
 ### Requirement: Repair context and compact agent receipts
 
 `kanban_show` MUST expose the observed state, links, block and attempt history, decisions and result references. Repairs MUST bind operation identity and affected snapshots to the claim and identify each edge by both IDs.

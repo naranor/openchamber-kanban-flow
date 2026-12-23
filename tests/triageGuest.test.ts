@@ -73,6 +73,8 @@ describe('triage prompts', () => {
   test('decompose system prompt teaches links, fallback and shapes', () => {
     const text = buildDecomposeSystemPrompt(card('Ship v2', 'Big'), []);
     expect(text).toContain('cannot be finished until all of its children are finished');
+    expect(text).toContain('Do not create a dummy child');
+    expect(text).toContain('Do not recreate the same blocked work');
     expect(text).toContain('Preserve the deliverable type of the parent');
     expect(text).toContain('Build a child hierarchy');
     expect(text).toContain('may run in parallel');

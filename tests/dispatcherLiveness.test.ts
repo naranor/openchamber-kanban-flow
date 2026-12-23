@@ -416,6 +416,6 @@ describe('dispatcher liveness service', () => {
     const card = cardOf(finished.memory, 'c');
     expect(card?.columnId).toBe('triage');
     expect(card?.dispatchFailureCount).toBeUndefined();
-    expect(card?.triageAgentError).toBe('Triage agent ended without decompose');
+    expect(card?.triageAgentError).toBe('Triage agent ended without a decision');
   });
 });

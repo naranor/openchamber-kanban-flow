@@ -67,7 +67,9 @@ Persist owners and waiters together with the board data. Reconcile them before d
 
 ### 5. Share a root worktree through the session adapter
 
-Resolve all parent paths to their roots, deduplicating roots reached through multiple edges. Where a worktree is required, persist the confirmed project and working directory against the root. Descendants reuse that binding; independent roots must not accidentally share a checkout. Recheck the binding after graph changes. Do not silently select the first parent or substitute a project directory for a missing worktree.
+The orchestrator decides at card creation whether a separate worktree is needed and, when it is, passes that request as an explicit create parameter. Persist only the confirmed project and working directory returned for that request. Descendants reuse the binding of the card that requested it. Recheck the binding after graph changes. Do not substitute a project directory for a missing requested worktree.
+
+A child should normally stay inside one first-level tree. If parents nevertheless resolve to different worktrees, start the worker in the first parent's worktree (`parentIds[0]`) and give it the other worktree paths. That is not a conflict: the agent may enter those directories and compare the files it needs.
 
 The installed SDK's `ServiceSessionStart` accepts `directory`, and `ServiceSessionStarted` reports `directory` or `null`. The current `createHostSessionStarter` forwards only the project, prompt, title, and optional model. Pass the confirmed directory through the service start contract for both dispatcher and manual starts. Validate the target before launch and check the returned directory before accepting the session. Surface a mismatch as a start failure; do not retry in another directory. Passing a directory is not provisioning a worktree. Do not create paths or grant new host permissions implicitly.
 
@@ -75,7 +77,7 @@ The installed SDK's `ServiceSessionStart` accepts `directory`, and `ServiceSessi
 
 Preserve the cause at the host adapter, dispatcher, and `sessionEvents.ts` boundaries. Classify explicit quota and infrastructure failures separately from questions and permissions. Keep the original diagnostic available to the responsible card. Unknown failures remain visible failures, not fabricated user questions. No failure classification alone authorizes another split or a retry.
 
-For background work, associate the operation's reported identity with the originating card and attempt. Only accept completion evidence for that operation. An unrelated process, an idle agent, or a missing final log line proves neither success nor failure. A late result belongs to its original attempt and must not complete newer work. When status cannot be established, report the missing evidence and keep the card from claiming success.
+This change keeps the current session mechanism: a finished turn, a configured idle review, or a gone session. It does not add a separate tracker for detached background operations.
 
 ### 7. Keep agent write acknowledgements small
 
@@ -91,7 +93,7 @@ Project successful writes into operation-specific results at the plugin boundary
 
 ## Migration Plan
 
-1. Add anonymized regression fixtures for reversed links, unchanged blocks, existing children, lock contention, late run results, and large board histories. Exercise them with fake host sessions and in-memory storage.
+1. Add anonymized regression fixtures for reversed links, unchanged blocks, existing children, lock contention, and large board histories. Exercise them with fake host sessions and in-memory storage.
 2. Introduce validated, optional persistence fields. Existing documents without these fields remain readable; absence does not invent a lock, worktree, or active operation. Verify round trips and restart behavior before enabling writers.
 3. Implement graph repair, terminal Triage outcomes, delivery deduplication, and dispatch checks before switching prompts. Test the five-file scenario through the plugin and service: no new cards, no early consumer claim, and continuation on the original card.
 4. Verify resource ownership, worktree routing, failure classification, and compact acknowledgements. Run the full project checks and rebuild the shipped bundles together. Do not exercise migrations against the live board.
@@ -99,5 +101,4 @@ Project successful writes into operation-specific results at the plugin boundary
 
 ## Open Questions
 
-- Which authorized component provisions or supplies the root worktree? How should a card shared by independent roots with different worktrees be routed?
-- Which trusted host or runner signal can confirm a detached operation's outcome or infrastructure recovery after the originating session has ended?
+None for this change. Background-run tracking is deferred.

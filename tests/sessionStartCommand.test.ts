@@ -80,6 +80,19 @@ describe('session start commands through service', () => {
       };
     });
     fake.nextServiceRequest(async () => ({
+      status: 200,
+      body: JSON.stringify({
+        boards: [{ slug: 'default', name: 'Default', description: '', archived: false }],
+      }),
+    }));
+    fake.nextServiceRequest(async () => {
+      const document = fake.serviceBoard();
+      return {
+        status: 200,
+        body: JSON.stringify({ board: document, events: fake.serviceEventsLog() }),
+      };
+    });
+    fake.nextServiceRequest(async () => ({
       status: 400,
       body: JSON.stringify({ error: 'Card not found: r' }),
     }));

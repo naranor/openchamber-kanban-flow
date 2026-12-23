@@ -14,16 +14,25 @@ After repair, manual and automatic starts MUST supply the original ID, corrected
 - **WHEN** a worker attempts to start manually while its resource wait is unresolved
 - **THEN** no host session starts and the wait remains visible
 
+### Requirement: Name the first-parent working copy in the worker prompt
+
+When parents resolve to different worktrees, the worker prompt MUST name the first parent's directory as the working copy and list the other worktree paths.
+
+#### Scenario: Prompt lists the other parent copies
+
+- **WHEN** a started card's parents resolve to different confirmed worktrees
+- **THEN** the prompt names the first parent's directory as the working copy and lists the other worktree paths
+
 ## MODIFIED Requirements
 
 ### Requirement: Orchestrator protocol constant and worker intake lines
 
-The domain MUST export `ORCHESTRATOR_PROTOCOL` as the prefix of the `kanban_list` description, never installed via `instructions.set` or injected into worker prompts. It MUST define producer children, consumers waiting in To Do and independent siblings. An open parent MUST NOT delay a child. Distinguish resource contention, machine failure and human input. Never split to relieve contention.
+The domain MUST export `ORCHESTRATOR_PROTOCOL` as the prefix of the `kanban_list` description, never installed via `instructions.set` or injected into worker prompts. It MUST define producer children, consumers waiting in To Do and independent siblings. An open parent MUST NOT delay a child. Distinguish resource contention, machine failure and human input. Never split to relieve contention. The protocol MUST tell the orchestrator to decide at card creation whether a separate worktree is needed and to pass that request as an explicit create parameter.
 
 #### Scenario: List tool description starts with the exported protocol
 
 - **WHEN** the orchestrator reads `kanban_list`
-- **THEN** the exact protocol prefix describes discovery without a slug, explicit slug selection, `kanban_projects`, `kanban_show`, `kanban_edit`, `kanban_link`, `kanban_unlink` and `kanban_create_graph` with node identity, description, priority, project, existing or temporary parents, idempotency keys and no creation in Running, Done or Review
+- **THEN** the exact protocol prefix describes discovery without a slug, explicit slug selection, `kanban_projects`, `kanban_show`, `kanban_edit`, `kanban_link`, `kanban_unlink` and `kanban_create_graph` with node identity, description, priority, project, existing or temporary parents, an explicit worktree request when a separate copy is needed, idempotency keys and no creation in Running, Done or Review
 
 #### Scenario: Protocol names the default project and diagnostics
 

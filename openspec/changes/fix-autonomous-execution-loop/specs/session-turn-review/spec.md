@@ -72,7 +72,7 @@ The failure reason MUST be `Agent turn failed: ` followed by the non-blank trimm
 
 ### Requirement: Late terminal events cannot settle replacement work
 
-The service MUST match terminal events to the current session and attempt before modifying a card. Evidence for a detached background operation MUST be correlated under `background-run-tracking` independently of whether the agent's turn ended.
+The service MUST match terminal events to the current session and attempt before modifying a card.
 
 #### Scenario: A former session ends after contention
 

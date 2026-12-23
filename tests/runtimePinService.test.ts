@@ -58,14 +58,23 @@ function appOf(
   }> = {},
 ) {
   const memory = memoryFiles();
-  const starts: Array<{ prompt: string; projectId: string; title: string; model?: string }> = [];
+  const starts: Array<{
+    prompt: string;
+    projectId: string;
+    title: string;
+    model?: string;
+    directory?: string;
+  }> = [];
   const startServiceSession =
     overrides.startSession === null
       ? undefined
       : (overrides.startSession ??
         (async (input) => {
           starts.push(input);
-          return { sessionId: `sess-${starts.length}`, directory: '/tmp/wt' };
+          return {
+            sessionId: `sess-${starts.length}`,
+            directory: input.directory ?? '/tmp/wt',
+          };
         }));
   let ids = 0;
   const app = createServiceApp({
@@ -466,5 +475,128 @@ describe('runtime pin session/start and wire', () => {
     expect(starts[0]?.model).toBe(
       resolveSessionStartModel(seedReady('d1', { model: 'm', modelProvider: 'prov' })),
     );
+  });
+
+  test('starter forwards a confirmed directory and omits it when unset', async () => {
+    const calls: unknown[] = [];
+    const starter = createHostSessionStarter({
+      sessions: {
+        start: async (input: unknown) => {
+          calls.push(input);
+          return { sessionId: 's1', directory: '/wt/root' };
+        },
+      },
+    } as never);
+    await starter({ prompt: 'p', projectId: 'proj', title: 'T', directory: '/wt/root' });
+    await starter({ prompt: 'p', projectId: 'proj', title: 'T' });
+    expect(calls[0]).toEqual({
+      prompt: 'p',
+      projectId: 'proj',
+      title: 'T',
+      directory: '/wt/root',
+    });
+    expect(calls[1]).toEqual({ prompt: 'p', projectId: 'proj', title: 'T' });
+  });
+
+  test('manual and dispatcher starts pass the same confirmed directory and reject a mismatch', async () => {
+    const bound = {
+      ...seedReady('w1', { model: 'm', modelProvider: 'prov' }),
+      worktreeRequested: true as const,
+      worktreeDirectory: '/wt/root',
+      worktreeProjectId: 'proj',
+    };
+    const manual = appOf();
+    manual.memory.files.set(
+      'unused/board-document.json',
+      JSON.stringify(serializeBoardCatalog(catalogOf({ ...createEmptyBoard(), tasks: [bound] }))),
+    );
+    const ok = await manual.app.handle({
+      method: 'POST',
+      path: '/v1/session/start',
+      headers: auth,
+      body: { boardSlug: 'default', cardId: 'w1' },
+    });
+    expect(ok.status).toBe(200);
+    expect(manual.starts[0]?.directory).toBe('/wt/root');
+    expect(manual.starts[0]?.projectId).toBe('proj');
+    expect(manual.starts[0]?.model).toBe('prov/m');
+
+    const mismatchStops: string[] = [];
+    const mismatch = appOf({
+      startSession: async () => ({ sessionId: 'bad-ses', directory: '/wt/other' }),
+    });
+    mismatch.memory.files.set(
+      'unused/board-document.json',
+      JSON.stringify(serializeBoardCatalog(catalogOf({ ...createEmptyBoard(), tasks: [bound] }))),
+    );
+    const rejected = await mismatch.app.handle({
+      method: 'POST',
+      path: '/v1/session/start',
+      headers: auth,
+      body: { boardSlug: 'default', cardId: 'w1' },
+    });
+    expect(rejected.status).toBe(400);
+    expect((rejected.body as { error: string }).error).toContain('different working directory');
+    void mismatchStops;
+
+    const dispatched = appOf();
+    dispatched.memory.files.set(
+      'unused/board-document.json',
+      JSON.stringify(
+        serializeBoardCatalog(
+          catalogOf({
+            ...createEmptyBoard(),
+            maxConcurrentRunning: 1,
+            tasks: [bound],
+          }),
+        ),
+      ),
+    );
+    await dispatched.app.handle({
+      method: 'POST',
+      path: '/v1/dispatcher/tick',
+      headers: auth,
+      body: {},
+    });
+    await dispatched.app.flushDispatcherPasses();
+    expect(dispatched.starts[0]?.directory).toBe('/wt/root');
+    expect(dispatched.starts[0]?.model).toBe('prov/m');
+  });
+
+  test('null returned directory leaves no attached worker for a required binding', async () => {
+    const bound = {
+      ...seedReady('w2'),
+      worktreeRequested: true as const,
+      worktreeDirectory: '/wt/root',
+      worktreeProjectId: 'proj',
+    };
+    const h = appOf({
+      startSession: async () => ({ sessionId: 'null-ses', directory: null }),
+    });
+    h.memory.files.set(
+      'unused/board-document.json',
+      JSON.stringify(
+        serializeBoardCatalog(
+          catalogOf({
+            ...createEmptyBoard(),
+            maxConcurrentRunning: 1,
+            tasks: [bound],
+          }),
+        ),
+      ),
+    );
+    await h.app.handle({
+      method: 'POST',
+      path: '/v1/dispatcher/tick',
+      headers: auth,
+      body: {},
+    });
+    await h.app.flushDispatcherPasses();
+    const catalog = JSON.parse(h.memory.files.get('unused/board-document.json') ?? '{}') as {
+      boards: Array<{ board: { tasks: TaskCard[] } }>;
+    };
+    const card = catalog.boards[0]?.board.tasks.find((task) => task.id === 'w2');
+    expect(card?.assigneeSessionId).toBeUndefined();
+    expect(card?.columnId).not.toBe('running');
   });
 });

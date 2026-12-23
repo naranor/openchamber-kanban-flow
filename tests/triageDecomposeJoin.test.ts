@@ -11,6 +11,7 @@ import {
   createEmptyBoard,
   listDispatchClaimCandidates,
   listTriageClaimCandidates,
+  moveCard,
   recordTriageAgentFailure,
   validateCardReadyToStart,
   type BoardState,
@@ -50,6 +51,29 @@ function board(tasks: readonly TaskCard[], extra: Partial<BoardState> = {}): Boa
 }
 
 describe('triage decompose join domain', () => {
+  test('reopening a child demotes a ready consumer', () => {
+    const before = board([
+      card('report', 'ready'),
+      card('data', 'done', { parentIds: ['report'] }),
+      card('other', 'ready'),
+    ]);
+    const after = moveCard(before, { id: 'data', columnId: 'todo', nowIso: NOW });
+    expect(after.tasks.find((c) => c.id === 'report')?.columnId).toBe('todo');
+    expect(after.tasks.find((c) => c.id === 'other')?.columnId).toBe('ready');
+    expect(listDispatchClaimCandidates(after, NOW).map((c) => c.id)).toEqual(['other']);
+  });
+
+  test('a manually linked producer wakes its consumer', () => {
+    const before = board([
+      card('report', 'todo'),
+      card('data', 'running', { parentIds: ['report'] }),
+      card('unrelated', 'todo'),
+    ]);
+    const after = completeCard(before, { id: 'data', summary: 'verified', nowIso: NOW });
+    expect(after.tasks.find((c) => c.id === 'report')?.columnId).toBe('ready');
+    expect(after.tasks.find((c) => c.id === 'unrelated')?.columnId).toBe('todo');
+  });
+
   test('child starts while any open parents remain', () => {
     const state = board([
       card('p', 'todo', { triageDecomposedChildIds: ['c'] }),
@@ -208,31 +232,39 @@ describe('triage decompose join domain', () => {
       'default',
     );
     expect(plain).not.toContain('Assembler:');
+    const unlinked = buildSessionStartPrompt(
+      board([card('p', 'ready', { triageDecomposedChildIds: ['c1'] })]),
+      card('p', 'ready', { triageDecomposedChildIds: ['c1'] }),
+      'default',
+    );
+    expect(unlinked).not.toContain('Assembler:');
     const triagePrompt = buildTriageAgentPrompt(card('t', 'triage'), 'default');
-    expect(triagePrompt).toContain('This card is in triage');
+    for (const term of [
+      'kanban_show',
+      'kanban_list',
+      'kanban_clarify',
+      'finalize',
+      'kanban_block',
+    ]) {
+      expect(triagePrompt).toContain(term);
+    }
     expect(triagePrompt).toContain('kanban_clarify');
     expect(triagePrompt).toContain('kanban_decompose');
-    expect(triagePrompt).toContain('Do not call kanban_complete');
-    expect(triagePrompt).toContain('Do not implement the task');
-    expect(triagePrompt).toContain('Preserve the deliverable type');
+    expect(triagePrompt).toContain('mark work complete');
+    expect(triagePrompt).toContain("Do not perform the card's work");
+    expect(triagePrompt).toContain('deliverable type');
     expect(triagePrompt).toContain('weather report');
-    expect(triagePrompt).toContain('Build a child hierarchy');
     expect(triagePrompt).toContain('may run in parallel');
-    expect(triagePrompt).toContain('Ready only when those children are Done or Archived');
+    expect(triagePrompt).toContain('Ready only when all direct children are Done or Archived');
     expect(triagePrompt).toContain('parentChildIndex');
-    expect(triagePrompt).toContain('producer A is child, consumer B is parent');
-    expect(triagePrompt).toContain(
-      'Never make a producer card the parent of a card that reads its deliverable',
-    );
-    expect(triagePrompt).toContain('Do not start child work');
-    expect(triagePrompt).toContain('Do not ask the user any question');
-    expect(triagePrompt).toContain('Do not investigate');
-    expect(triagePrompt).toContain('invent a reasonable concrete specification');
-    expect(triagePrompt).not.toContain(
-      'Treat implement, fix, patch, optimize, and ship as child-card outcomes',
-    );
-    expect(triagePrompt).not.toContain('kanban_request_review');
-    expect(triagePrompt).not.toContain('kanban_block');
+    expect(triagePrompt).toContain('The producer is the child');
+    expect(triagePrompt).toContain('start child sessions');
+    expect(triagePrompt).toContain('question the user directly');
+    expect(triagePrompt).toContain('inspect the repository');
+    expect(triagePrompt).toContain('Do not replace the task with a paraphrase');
+    expect(triagePrompt).toContain('check whether the five files exist');
+    expect(triagePrompt).not.toContain('invent a reasonable concrete specification');
+    expect(triagePrompt).not.toContain('split it into child cards');
   });
 
   test('triage agent fields round-trip and reject blanks', () => {
@@ -261,10 +293,10 @@ describe('triage decompose join domain', () => {
   test('swarm verifier stays in todo while a worker is open', () => {
     const state = board([
       card('root', 'done'),
-      card('w1', 'ready', { parentIds: ['root'] }),
-      card('w2', 'done', { parentIds: ['root'] }),
-      card('v', 'todo', { parentIds: ['w1', 'w2'] }),
-      card('a', 'todo', { parentIds: ['v'] }),
+      card('w1', 'ready', { parentIds: ['v'] }),
+      card('w2', 'done', { parentIds: ['v'] }),
+      card('v', 'todo', { parentIds: ['a'] }),
+      card('a', 'todo', { parentIds: ['root'] }),
     ]);
     expect(listDispatchClaimCandidates(state, NOW).map((task) => task.id)).toEqual(['w1']);
     expect(state.tasks.find((task) => task.id === 'v')?.columnId).toBe('todo');
@@ -276,10 +308,11 @@ describe('triage decompose join domain', () => {
     const state = board([
       card('open', 'triage'),
       card('marked', 'triage', { triageDecomposedChildIds: ['c'] }),
+      card('settled', 'triage', { triageClaimDisposition: 'settled' }),
       card('busy', 'triage', { assigneeSessionId: 's1' }),
       card('pending', 'triage', { triageAgentPending: true }),
     ]);
-    expect(listTriageClaimCandidates(state).map((task) => task.id)).toEqual(['open']);
+    expect(listTriageClaimCandidates(state).map((task) => task.id)).toEqual(['open', 'marked']);
   });
 });
 
@@ -366,7 +399,7 @@ describe('triage claim and session events', () => {
       throw new Error('missing triage card');
     }
     expect(planSessionEvent(finished, state, task)).toEqual({
-      kind: 'triage-retry',
+      kind: 'triage-settled',
       reason: TRIAGE_AGENT_ENDED_REASON,
     });
     expect(planSessionEvent(failed, state, task).kind).toBe('triage-retry');

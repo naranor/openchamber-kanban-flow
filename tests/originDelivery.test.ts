@@ -6,6 +6,7 @@ import { createServiceApp } from '../src/service/app.ts';
 import { createUnavailablePrCompletionChecksPort } from '../src/service/prCompletionChecks.ts';
 import type { BoardCatalog, BoardEvent } from '../src/domain/index.ts';
 import { stampEventSeqs } from '../src/domain/index.ts';
+import { GUEST_ATTACH_TEXT_MAX } from '@openchamber/sdk';
 import { NOW_ISO, boardOf, seedCard } from './support/host.ts';
 
 const DATA_DIR = 'data-dir';
@@ -104,6 +105,106 @@ describe('origin delivery planner', () => {
     expect(planOriginCatalog(planned.catalog, DATA_DIR).turns).toHaveLength(0);
   });
 
+  test('triage restatement of the same occurrence does not send again', () => {
+    const child = {
+      ...seedCard('child', 'blocked'),
+      parentIds: ['root'],
+      originSessionId: 'origin-1',
+      blockType: 'needs_input' as const,
+      blockReason: 'need a decision',
+      blockOccurrenceId: 'occ-1',
+    };
+    const board = {
+      ...subscribedRoot('root'),
+      tasks: [
+        ...subscribedRoot('root').tasks.map((task) => ({ ...task, columnId: 'todo' as const })),
+        child,
+      ],
+    };
+    const firstEvents = stampEventSeqs(0, [
+      {
+        kind: 'card.blocked',
+        cardId: 'child',
+        reason: 'need a decision',
+        blockType: 'needs_input',
+        destination: 'blocked',
+        timestamp: NOW_ISO,
+        blockOccurrenceId: 'occ-1',
+      },
+    ]);
+    const first = planOriginCatalog(catalogOf(board, firstEvents), DATA_DIR);
+    expect(first.turns).toHaveLength(1);
+    const claimedBoard = first.catalog.boards[0]?.board;
+    expect(claimedBoard).toBeDefined();
+    if (claimedBoard === undefined) {
+      throw new Error('missing claimed board');
+    }
+    const restatedEvents = stampEventSeqs(1, [
+      {
+        kind: 'card.blocked',
+        cardId: 'child',
+        reason: 'need a decision',
+        blockType: 'needs_input',
+        destination: 'blocked',
+        timestamp: NOW_ISO,
+        blockOccurrenceId: 'occ-1',
+      },
+    ]);
+    const restated = planOriginCatalog(
+      catalogOf(claimedBoard, [...firstEvents, ...restatedEvents]),
+      DATA_DIR,
+    );
+    expect(restated.turns).toHaveLength(0);
+    expect(restated.catalog.boards[0]?.board.originDeliveredSeqs).toEqual([1, 2]);
+    expect(planOriginCatalog(restated.catalog, DATA_DIR).turns).toHaveLength(0);
+  });
+
+  test('a new occurrence with the same reason is delivered once', () => {
+    const child = {
+      ...seedCard('child', 'blocked'),
+      parentIds: ['root'],
+      originSessionId: 'origin-1',
+      blockType: 'needs_input' as const,
+      blockReason: 'need a decision',
+      blockOccurrenceId: 'occ-2',
+    };
+    const board = {
+      ...subscribedRoot('root'),
+      tasks: [
+        ...subscribedRoot('root').tasks.map((task) => ({ ...task, columnId: 'todo' as const })),
+        child,
+      ],
+      originDeliveredSeqs: [1],
+    };
+    const events = stampEventSeqs(0, [
+      {
+        kind: 'card.blocked',
+        cardId: 'child',
+        reason: 'need a decision',
+        blockType: 'needs_input',
+        destination: 'blocked',
+        timestamp: NOW_ISO,
+        blockOccurrenceId: 'occ-1',
+      },
+      {
+        kind: 'card.blocked',
+        cardId: 'child',
+        reason: 'need a decision',
+        blockType: 'needs_input',
+        destination: 'blocked',
+        timestamp: NOW_ISO,
+        blockOccurrenceId: 'occ-2',
+      },
+    ]);
+    const planned = planOriginCatalog(catalogOf(board, events), DATA_DIR);
+    expect(planned.turns).toEqual([
+      {
+        sessionId: 'origin-1',
+        prompt: 'Kanban card child is blocked.\nReason: need a decision',
+      },
+    ]);
+  });
+
   test('exhausted park is one blocked turn', () => {
     const card = {
       ...seedCard('root', 'ready', 'Root', undefined, 'proj'),
@@ -119,6 +220,38 @@ describe('origin delivery planner', () => {
     expect(planned.turns).toHaveLength(1);
     expect(planned.turns[0]?.prompt).toContain('Reason: start failed');
     expect(planOriginCatalog(planned.catalog, DATA_DIR).turns).toHaveLength(0);
+  });
+
+  test('oversized blocked prompt is not sent or claimed', () => {
+    const child = {
+      ...seedCard('child', 'blocked'),
+      parentIds: ['root'],
+      originSessionId: 'origin-1',
+      blockType: 'needs_input' as const,
+      blockReason: 'x'.repeat(GUEST_ATTACH_TEXT_MAX),
+      blockOccurrenceId: 'occ-1',
+    };
+    const board = {
+      ...subscribedRoot('root'),
+      tasks: [
+        ...subscribedRoot('root').tasks.map((task) => ({ ...task, columnId: 'todo' as const })),
+        child,
+      ],
+    };
+    const events = stampEventSeqs(0, [
+      {
+        kind: 'card.blocked',
+        cardId: 'child',
+        reason: 'x'.repeat(GUEST_ATTACH_TEXT_MAX),
+        blockType: 'needs_input',
+        destination: 'blocked',
+        timestamp: NOW_ISO,
+        blockOccurrenceId: 'occ-1',
+      },
+    ]);
+    const planned = planOriginCatalog(catalogOf(board, events), DATA_DIR);
+    expect(planned.turns).toHaveLength(0);
+    expect(planned.catalog.boards[0]?.board.originDeliveredSeqs).toBeUndefined();
   });
 
   test('escaping attachment path does not claim the done seq', () => {
@@ -360,5 +493,98 @@ describe('origin delivery service', () => {
       headers: auth,
     });
     expect(sends).toHaveLength(1);
+  });
+
+  test('send failure keeps the claim and a comment does not notify', async () => {
+    const memory = memoryFiles();
+    const sends: string[] = [];
+    let failSend = true;
+    let nextId = 0;
+    const options = {
+      dataDir: DATA_DIR,
+      token: 'secret',
+      port: 0,
+      nowIso: () => NOW_ISO,
+      newId: () => {
+        nextId += 1;
+        return `c-${String(nextId)}`;
+      },
+      prCompletionChecks: createUnavailablePrCompletionChecksPort(),
+      emit: async () => {},
+      readFile: memory.readFile,
+      writeFile: memory.writeFile,
+      renameFile: memory.renameFile,
+      sessionControl: {
+        lastReply: async () => null,
+        send: async (_sessionId: string, prompt: string) => {
+          if (failSend) {
+            throw new Error('send failed');
+          }
+          sends.push(prompt);
+        },
+        stop: async () => {},
+      },
+    };
+    const app = createServiceApp(options);
+    const auth = { authorization: 'Bearer secret' };
+    await app.handle({ method: 'POST', path: '/v1/migrate', headers: auth, body: {} });
+    await app.handle({
+      method: 'POST',
+      path: '/v1/apply',
+      headers: auth,
+      body: {
+        boardSlug: 'default',
+        command: { type: 'setUserLabel', input: { label: 'Igor' } },
+      },
+    });
+    const created = await app.handle({
+      method: 'POST',
+      path: '/v1/apply',
+      headers: auth,
+      body: {
+        boardSlug: 'default',
+        callerSessionId: 'origin-1',
+        command: { type: 'createCard', input: { title: 'Ask', columnId: 'todo' } },
+      },
+    });
+    const cardId = (created.body as { cardId: string }).cardId;
+    const blocked = await app.handle({
+      method: 'POST',
+      path: '/v1/apply',
+      headers: auth,
+      body: {
+        boardSlug: 'default',
+        callerSessionId: 'origin-1',
+        command: {
+          type: 'blockCard',
+          input: { id: cardId, reason: 'need a decision', blockType: 'needs_input' },
+        },
+      },
+    });
+    expect(blocked.status).toBe(200);
+    expect(sends).toEqual([]);
+    failSend = false;
+    const commented = await app.handle({
+      method: 'POST',
+      path: '/v1/apply',
+      headers: auth,
+      body: {
+        boardSlug: 'default',
+        command: { type: 'addComment', input: { id: cardId, text: 'still waiting' } },
+      },
+    });
+    expect(commented.status).toBe(200);
+    expect(sends).toEqual([]);
+    const reloaded = createServiceApp({
+      ...options,
+      newId: () => 'unused',
+    });
+    await reloaded.handle({
+      method: 'GET',
+      path: '/v1/document',
+      query: { boardSlug: 'default' },
+      headers: auth,
+    });
+    expect(sends).toEqual([]);
   });
 });

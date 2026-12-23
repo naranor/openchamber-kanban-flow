@@ -13,7 +13,9 @@ import {
   countUnreadTerminalMoves,
   hasLiveSession,
   maxEventSeq,
+  resolveRootWorktree,
   validateCardReadyToStart,
+  verifyReturnedWorktreeDirectory,
 } from '../domain/index.ts';
 import {
   buildDecomposeSystemPrompt,
@@ -653,7 +655,8 @@ export function createBoardReady(
           throw new Error(`Assigned project is unavailable: ${card.assigneeProjectId}`);
         }
         const prompt = buildSessionStartPromptWithPin(board, card, selectedBoardSlug);
-        const pinned = card.skills !== undefined || card.model !== undefined;
+        const worktree = resolveRootWorktree(board, card.id);
+        const pinned = card.skills !== undefined || card.model !== undefined || worktree.required;
         if (!pinned) {
           const input: StartSessionInput = {
             providerId: SESSION_PROVIDER_ID,
@@ -725,6 +728,30 @@ export function createBoardReady(
           sessionId = started.sessionId;
           warning = started.warning;
           worktree = started.worktree;
+          directory = started.worktree?.directory;
+        }
+        const orphanMessage = (reason: unknown): Error => {
+          const wtPart =
+            worktree !== undefined
+              ? ` at ${worktree.directory}${
+                  worktree.branch.trim() === '' ? '' : ` (branch ${worktree.branch})`
+                }`
+              : directory !== undefined && directory !== null && directory !== ''
+                ? ` at ${directory}`
+                : '';
+          return new Error(
+            `Session ${sessionId}${wtPart} was created on host, but saving the card failed: ${messageOf(reason)}`,
+          );
+        };
+        try {
+          const current = (await loadServiceDocument(host)).board;
+          verifyReturnedWorktreeDirectory(
+            current,
+            cardId,
+            directory === undefined ? null : directory,
+          );
+        } catch (reason) {
+          throw orphanMessage(reason);
         }
         let board: BoardState;
         try {
@@ -735,22 +762,15 @@ export function createBoardReady(
                 id: cardId,
                 projectId,
                 sessionId,
+                ...(directory === undefined || directory === null || directory === ''
+                  ? {}
+                  : { directory }),
               },
             }),
             host,
           );
         } catch (reason) {
-          const wtPart =
-            worktree !== undefined
-              ? ` at ${worktree.directory}${
-                  worktree.branch.trim() === '' ? '' : ` (branch ${worktree.branch})`
-                }`
-              : directory !== undefined && directory !== null && directory !== ''
-                ? ` at ${directory}`
-                : '';
-          throw new Error(
-            `Session ${sessionId}${wtPart} was created on host, but saving the card failed: ${messageOf(reason)}`,
-          );
+          throw orphanMessage(reason);
         }
         return {
           board,
