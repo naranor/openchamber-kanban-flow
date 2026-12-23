@@ -124,6 +124,47 @@ describe('planSessionEvent ask events', () => {
       awaitingInput: 'permission',
     });
   });
+
+  test('form ask becomes question text', () => {
+    expect(
+      plan('question-asked', {
+        type: 'question-asked',
+        sessionTitle: null,
+        ask: {
+          kind: 'form',
+          id: 'frm-1',
+          title: 'Pick a path',
+          fields: [
+            {
+              key: 'decision',
+              type: 'string',
+              title: 'Decision',
+              description: 'Choose one',
+              required: true,
+              options: [
+                { value: 'a', label: 'A' },
+                { value: 'b', label: 'B' },
+              ],
+            },
+          ],
+        },
+      }),
+    ).toEqual({
+      kind: 'await-input',
+      awaitingInput: 'question',
+      questionText: 'Pick a path\nDecision\nChoose one\nA\nB',
+    });
+  });
+
+  test('page ask keeps the host title', () => {
+    expect(
+      plan('question-asked', {
+        type: 'question-asked',
+        sessionTitle: null,
+        ask: { kind: 'page', id: 'page-1', title: 'Page' },
+      }),
+    ).toEqual({ kind: 'await-input', awaitingInput: 'question', questionText: 'Page' });
+  });
 });
 
 function plan(type: string, content: unknown, board = boardOf(seedCard('c', 'running'))) {

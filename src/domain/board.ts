@@ -2101,6 +2101,7 @@ export interface BlockAwaitingInputInput {
   readonly id: string;
   readonly kind: AwaitingInputKind;
   readonly nowIso: string;
+  readonly questionText?: string;
 }
 
 export const AWAITING_INPUT_SUMMARY_PREFIX = 'Waiting for user input: ';
@@ -2120,6 +2121,15 @@ export function blockAwaitingInput(board: BoardState, input: BlockAwaitingInputI
   }
   if (card.assigneeSessionId === undefined || card.assigneeSessionId.trim() === '') {
     throw new Error('Card has no session to await input');
+  }
+  if (input.questionText !== undefined && input.kind !== 'question') {
+    throw new Error('Question text is only allowed for question');
+  }
+  if (
+    input.questionText !== undefined &&
+    (typeof input.questionText !== 'string' || input.questionText.trim() === '')
+  ) {
+    throw new Error('Question text is required');
   }
   const openIndex = findOpenRunAttemptIndex(card);
   const working =

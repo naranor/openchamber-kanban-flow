@@ -1971,11 +1971,21 @@ function parseBoardEventDraft(
       if (typeof kind !== 'string' || !AWAITING_INPUT_KINDS.includes(kind as AwaitingInputKind)) {
         throw new Error(fieldError);
       }
-      return {
-        kind: 'card.awaiting_input',
+      const parsed = {
+        kind: 'card.awaiting_input' as const,
         cardId: requireNonBlankString(raw.cardId, fieldError),
         awaitingInput: kind as AwaitingInputKind,
         timestamp: requireNonBlankString(raw.timestamp, fieldError),
+      };
+      if (!hasOptional('questionText')) {
+        return parsed;
+      }
+      if (kind !== 'question') {
+        throw new Error(fieldError);
+      }
+      return {
+        ...parsed,
+        questionText: requireNonBlankString(raw.questionText, fieldError),
       };
     }
     case 'card.session_resumed':
@@ -2427,6 +2437,7 @@ function eventToJson(event: BoardEvent): Record<string, JsonValue> {
         awaitingInput: event.awaitingInput,
         timestamp: event.timestamp,
         seq: event.seq,
+        ...(event.questionText === undefined ? {} : { questionText: event.questionText }),
       };
     case 'card.session_resumed':
       return {
