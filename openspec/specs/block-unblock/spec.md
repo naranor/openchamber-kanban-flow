@@ -36,79 +36,68 @@ Omitted wire/domain `blockType` on `blockCard` input MUST be treated as `needs_i
 
 ### Requirement: Domain function blockCard
 
-The domain MUST export `BlockCardInput`, `UnblockCardInput`, `blockCard`, and `unblockCard` from `src/domain/index.ts`.
+The domain MUST export `BlockCardInput`, `UnblockCardInput`, `blockCard` and `unblockCard`. `BlockCardInput` MUST contain readonly `id`, `reason`, `nowIso` strings and optional `blockType: BlockType`. The service MUST inject `nowIso`, not accept it on the wire. Validate missing card, blank reason, invalid explicit type, already Blocked, Done or Archived, then blank timestamp in that order. Errors MUST be `Card not found: <id>`, `Block reason is required`, `Invalid block type`, `Card is already blocked`, `Card cannot be blocked from Done or Archived`, or `Timestamp is required` respectively, without mutation.
 
-`BlockCardInput` MUST be `{ readonly id: string; readonly reason: string; readonly nowIso: string; readonly blockType?: BlockType }`. Callers on the wire MUST omit `nowIso`; the service injects it.
+Typed blocking MUST retain the supplied valid type, including `dependency`, and use the existing `needs_input` rule only for an omitted type. A dependency reason MUST NOT become a second graph. A typed block always enters Blocked, never Triage based on repeated reason or parent status. Store the verbatim reason, increment the informational `blockRetryCount`, set `blockedFromReview: true` only from Review, and preserve the project. Leaving Review clears `reviewSummary` and `workReport`. Leaving Running MUST clear the session and close an existing open attempt as `blocked` with `nowIso` and the verbatim reason, never synthesize a run. This MUST NOT alter the separate awaiting-input path that retains a session.
 
-`blockCard(board, input)` MUST validate in this exact order:
-1. Missing card → `Card not found: <id>`
-2. `reason.trim()` empty → `Block reason is required`
-3. `blockType` key present and not one of the three literals → `Invalid block type`
-4. Card already in `blocked` → `Card is already blocked`
-5. Card in `done` or `archived` → `Card cannot be blocked from Done or Archived`
+Append `card.run_ended` if a run closed, `card.blocked` with its effective type and destination `blocked`, then the primary `card.moved` and applicable cascades. Repeated delivery of the same operation MUST NOT apply the command again.
 
-Let `effectiveType = input.blockType ?? 'needs_input'`.
-
-When `effectiveType === 'dependency'`, rewrite `effectiveType` to `'needs_input'`. Destination MUST always be `blocked` (never auto-route to `triage` based on parent openness). Set `blockReason` to verbatim `input.reason`, `blockType` to `effectiveType`, `blockedFromReview: true` iff source column was `review` else omit that key, and `blockRetryCount = (card.blockRetryCount ?? 0) + 1` (informational only; MUST NOT drive destination).
-
-Leaving `review` via typed block MUST omit `reviewSummary` and `workReport`. Leaving `running` on the typed blocked path MUST close any open attempt with `outcome: 'blocked'`, `endedAtIso: nowIso`, and `summary` equal to verbatim block reason; when no open attempt exists, MUST NOT append a synthetic row. Leaving `running` MUST omit `assigneeSessionId` (awaiting-input paths in `waiting-input-session-resume` keep the session and MUST NOT use this typed `blockCard` leave-running clear).
-
-`blockCard` MUST preserve `assigneeProjectId` and `runAttempts` except the explicit close when leaving `running`. Typed path event append order MUST be `card.run_ended` (if open closed), then `card.blocked`, then primary `card.moved`, then cascades when applicable. `card.blocked` MUST carry `destination: 'blocked'`.
+The following historical scenario names identify regression cases. Their THEN clauses specify the corrected behavior.
 
 #### Scenario: First block of reason R lands blocked with count one
 
-- **WHEN** a card with no prior block memory receives typed `blockCard` with reason `"wait"` and omitted `blockType`
-- **THEN** the card is in `blocked` with `blockType: 'needs_input'`, `blockReason: "wait"`, and `blockRetryCount: 1`
-
-#### Scenario: Same reason after unblock routes to triage not blocked
-
-- **WHEN** a card had `blockReason: "wait"`, `blockRetryCount: 1`, was unblocked keeping memory, then receives typed `blockCard` with reason `"wait"`
-- **THEN** the card is in `blocked` with `blockRetryCount: 2`, `blockType: 'needs_input'`, and is not moved to `triage`
-
-#### Scenario: Exact match treats spaced reason as different
-
-- **WHEN** prior memory has `blockReason: "wait"` and `blockRetryCount: 1` after unblock, then typed `blockCard` runs with reason `" wait "`
-- **THEN** the card lands in `blocked` with `blockRetryCount: 2` for the new reason text, not triage
+- **WHEN** the first typed block supplies reason R without a type
+- **THEN** the card enters Blocked with `needs_input`, reason R and count one
 
 #### Scenario: Dependency block records needs_input blocked
 
-- **WHEN** `blockCard` runs with `blockType: 'dependency'` while a direct parent is open or closed
-- **THEN** the card lands in `blocked` with `blockType: 'needs_input'` on the card and effective type `needs_input` in `card.blocked`
+- **WHEN** a worker explicitly blocks with `dependency` and evidence of an obstacle it cannot resolve
+- **THEN** the type and evidence survive, no human question is fabricated, and the open attempt ends before the blocked and moved events
+
+#### Scenario: Same reason after unblock routes to triage not blocked
+
+- **WHEN** an unblocked card is genuinely blocked again for the same reason
+- **THEN** its informational count increases and it stays Blocked rather than automatically entering Triage
+
+#### Scenario: Exact match treats spaced reason as different
+
+- **WHEN** a reason differs only in surrounding spaces
+- **THEN** the new verbatim reason is retained and spacing alone does not trigger Triage
 
 #### Scenario: Already in triage same reason reapplies without count change
 
-- **WHEN** a card in `triage` with `blockRetryCount: 1` and `blockReason: "x"` receives typed `blockCard` with reason `"x"`
-- **THEN** it lands in `blocked` with `blockRetryCount: 2`, `blockReason: "x"`, and events still append
+- **WHEN** Triage confirms a prior reason and issues a new terminal block
+- **THEN** the card enters Blocked and its informational count increases without another automatic origin turn
 
 #### Scenario: Dependency same reason lands blocked
 
-- **WHEN** a card with `blockReason: "wait"` and `blockRetryCount: 1` receives `blockCard` with `blockType: 'dependency'` and reason `"wait"`
-- **THEN** effective type is `needs_input`, destination is `blocked` with `blockRetryCount: 2`, and `card.blocked` carries `destination: 'blocked'`
+- **WHEN** a real later attempt blocks on the same dependency
+- **THEN** its new block retains `dependency` without automatically starting Triage
 
 #### Scenario: Already blocked rejects with exact error
 
-- **WHEN** `blockCard` runs on a card already in `blocked`
-- **THEN** it throws `Card is already blocked` with no board mutation
+- **WHEN** a new typed block targets a blocked card
+- **THEN** `Card is already blocked` is returned without mutation
 
 #### Scenario: Block from done or archived rejects with exact error
 
-- **WHEN** `blockCard` runs on a card in `done` or `archived`
-- **THEN** it throws `Card cannot be blocked from Done or Archived` with no board mutation
+- **WHEN** a typed block targets a closed card or supplies a blank reason
+- **THEN** the corresponding validation error leaves the board and journal unchanged
 
 #### Scenario: Invalid block type rejects with exact error
 
-- **WHEN** `blockCard` runs with `blockType` set to a string that is not one of the three literals
-- **THEN** it throws `Invalid block type` with no board mutation
+- **WHEN** a typed block has an unknown type
+- **THEN** `Invalid block type` is returned without mutation
 
 #### Scenario: Different reason after unblock starts new streak
 
-- **WHEN** a card was unblocked keeping `blockReason: "wait"` and `blockRetryCount: 1`, then receives typed `blockCard` with reason `"other"`
-- **THEN** the card lands in `blocked` with `blockReason: "other"` and `blockRetryCount: 2`
+- **WHEN** an unblocked card receives a new reason
+- **THEN** the new reason is retained and the informational count increments independently of reason equality
 
 #### Scenario: Leave running clears session id
 
-- **WHEN** a `running` card with `assigneeSessionId` receives typed `blockCard`
-- **THEN** the resulting card omits `assigneeSessionId`
+- **WHEN** a Running worker explicitly blocks
+- **THEN** the worker session is detached and the existing attempt records its reason
 
 ---
 
@@ -205,35 +194,17 @@ Timeline labels MUST be: typed block → blocked: `Blocked (<blockType>): <reaso
 
 ### Requirement: Block unblock acceptance matrix
 
-The implementation MUST satisfy:
-
-| Case | Required result |
-| --- | --- |
-| Block requires reason | `Block reason is required`; no write |
-| Omitted type | `needs_input` effective type |
-| Invalid type | `Invalid block type` |
-| dependency block | Recorded as `needs_input` in `blocked` (effective type rewritten from `dependency`) |
-| First reason R | `blocked`, `blockRetryCount: 1` |
-| Same R after unblock memory | `triage`, not `blocked` |
-| Exact `"wait"` vs `" wait "` | Different reasons; second lands `blocked` |
-| Different S after unblock | `blocked`, `blockRetryCount: 1` |
-| Unblock review path | `review` without `reviewSummary` when `blockedFromReview` |
-| Unblock with unfinished children | `todo` when computed destination was `ready` |
-| completeCard | Clears all block fields |
-| Typed block from running | Attempt `summary` = reason, outcome `blocked` |
-| Product/agent leave blocked | Only `unblockCard` / `kanban_unblock` (complete-to-done allowed) |
-| Both surfaces | Panel and page share block prompt, Unblock, and intercept rules |
-| Guest writes | Zero `saveBoard(` in `boardReady` |
+Both surfaces MUST use the same prompts, intercepts and service-backed commands. A reason is required, omitted type means `needs_input`, invalid types are rejected and explicit `dependency` is retained. Each genuine typed block MUST increment the informational count and enter Blocked regardless of reason equality. A running attempt closes with its reason. Explicit unblock or resolution MUST respect review/triage placement and unfinished children. A successful completion clears block memory. `boardReady` MUST use `applyAndSave`, never a direct `saveBoard`.
 
 #### Scenario: Matrix spot-check same-reason triage
 
-- **WHEN** the matrix row “Same R after unblock memory” is exercised end-to-end through unblock then second typed block
-- **THEN** the second landing column is `triage` and `blockRetryCount` is unchanged from before the second block
+- **WHEN** a worker blocks again with the same reason after a real unblock
+- **THEN** both surfaces show Blocked with the updated count, not an automatic Triage pass
 
 #### Scenario: Guest boardReady has zero saveBoard call sites
 
-- **WHEN** `src/ui/boardReady.ts` is inspected for write paths
-- **THEN** it contains zero `saveBoard(` call sites and guest mutations use `applyAndSave` only
+- **WHEN** guest blocking and unblocking paths are inspected
+- **THEN** `boardReady` uses `applyAndSave` without any `saveBoard` call
 
 ### Requirement: Block and unblock commands use boardSlug
 
@@ -246,12 +217,12 @@ The implementation MUST satisfy:
 
 ### Requirement: Dispatcher park reuses blockCard semantics
 
-When `dispatchFailureLimit` is reached, the dispatcher MUST park via `blockCard` with `blockType: 'needs_input'` and `reason` equal to the last start error. Destination MUST follow living `blockCard` rules including same-reason streak routing to `triage`.
+When the existing dispatch failure policy parks a card the dispatcher MUST use `blockCard` with the last failure reason. A machine failure MUST use `capability` with the machine cause, not a fabricated human question. Repeated reason text MUST NOT send the card to Triage.
 
 #### Scenario: Same-reason park after unblock goes to triage
 
-- **WHEN** a card was previously blocked with reason `R`, unblocked, then reaches the dispatch failure limit again with reason `R`
-- **THEN** park lands in `triage` per slice-14 same-reason rules
+- **WHEN** a provider error parks a card after the same error occurred previously
+- **THEN** the card is Blocked with that diagnostic and no new decomposition is requested
 
 ### Requirement: Bulk block one shared prompt then blockCard
 
@@ -381,3 +352,22 @@ On success it MUST run the living `unblockCard` destination rules, then omit `as
 
 - **WHEN** `resolveBlockedCard` runs with decision `   `
 - **THEN** it throws `Decision is required` and the board is unchanged
+
+### Requirement: Acknowledgement is not resolution
+
+An orchestrator that confirms an unresolved obstacle MUST use `kanban_comment` without unblocking. A comment MUST NOT change the block occurrence, eligibility, session, or dispatch state. `kanban_resolve_blocked` remains a deliberate resolution, not a way to acknowledge a notification. Explicit recovery through Blocked → Triage MUST preserve the card ID, block reason, prior attempts, work results and decisions. The service MUST NOT infer resolution or trigger a split by interpreting free text.
+
+#### Scenario: Waiting for evidence
+
+- **WHEN** an orchestrator comments that inputs are still missing
+- **THEN** the card remains Blocked, with no unblock, Triage claim or worker start
+
+#### Scenario: A repair cannot remove the obstacle
+
+- **WHEN** Triage reports the same unresolved obstacle after inspecting the tree
+- **THEN** the card is Blocked with the explanation, the original occurrence is retained for notification deduplication, and the attempted repair has not spawned a child
+
+#### Scenario: New evidence
+
+- **WHEN** a later explicit correction requests Triage for the blocked card
+- **THEN** the next claim receives the correction and the previous attempts, not a blank assignment

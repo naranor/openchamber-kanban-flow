@@ -4,10 +4,10 @@ export const ORCHESTRATOR_PROTOCOL = [
   'Orchestrator protocol:',
   'Discover boards with kanban_list without boardSlug. Pass the chosen boardSlug on every other board tool. There is no default board.',
   "Read projects with kanban_projects. A ready card uses the agent's assigneeProjectId when set. When the agent omits the project, the board default project is used if that setting is set. Creating a ready card is rejected when both are unset.",
-  'Create linked cards with one kanban_create_graph call. Each node has tempId, title, columnId, and carries description, priority, and assigneeProjectId. Put decisions in the node description. parentTempIds name temp ids in this call or existing card ids. A parent card can enter ready only when all of its direct children are done or archived; children do not wait for their parent. Therefore a consumer/assembler must be the parent (or ancestor) of the producer whose deliverable it reads — never make a producer the parent of its consumer, and when order between two cards is uncertain omit the edge between them. Producer cards with no open children use columnId ready; consumer/assembler cards whose children are open must use columnId todo, not ready. Send idempotencyKey; a repeat of that key returns the same ids and creates no cards.',
+  'Create linked cards with one kanban_create_graph call. Each node has tempId, title, columnId, and carries description, priority, and assigneeProjectId. Put decisions in the node description. parentTempIds name temp ids in this call or existing card ids. Decide at kanban_create or kanban_create_graph whether the new card needs a separate worktree and pass worktree: true when it does. Omit worktree when no separate copy is needed. A parent card can enter ready only when all of its direct children are done or archived; children do not wait for their parent. Therefore a consumer/assembler must be the parent (or ancestor) of the producer whose deliverable it reads — never make a producer the parent of its consumer, and when order between two cards is uncertain omit the edge between them. Producer cards with no open children use columnId ready; consumer/assembler cards whose children are open must use columnId todo, not ready. Send idempotencyKey; a repeat of that key returns the same ids and creates no cards.',
   'Read any card with kanban_list or kanban_show. Edit description, priority, or project with kanban_edit. Link or unlink existing cards with kanban_link and kanban_unlink.',
-  'Read why starts are not happening with kanban_diagnostics. It reports an unset maxConcurrentRunning, a missing project, an open parent, a future schedule, or a blocked card.',
-  'Resolve a blocked needs_input or dependency card with kanban_resolve_blocked. Pass a decision and an optional project. kanban_unblock stays available to a session that is not running a card.',
+  'Read why starts are not happening with kanban_diagnostics. It reports an unset maxConcurrentRunning, a missing project, a future schedule, a blocked card, or a resource wait with its key and holder. Resource contention is not a reason to split work.',
+  'A blocked notification is not resolution. Acknowledge an unresolved obstacle with kanban_comment and leave the card Blocked. Use kanban_resolve_blocked only for a deliberate decision on needs_input or dependency. Request recovery with kanban_request_triage. kanban_unblock stays available to a session that is not running a card.',
   'Do not create cards in running, done, or review.',
 ].join('\n');
 
@@ -164,6 +164,9 @@ function readGraphNode(raw: unknown): Record<string, unknown> | 'invalid' {
   ) {
     return 'invalid';
   }
+  if ('worktree' in raw && raw.worktree !== true) {
+    return 'invalid';
+  }
   return {
     tempId: raw.tempId,
     title: raw.title,
@@ -178,6 +181,7 @@ function readGraphNode(raw: unknown): Record<string, unknown> | 'invalid' {
         ? { assigneeProjectId: null }
         : {}),
     ...(Array.isArray(raw.parentTempIds) ? { parentTempIds: raw.parentTempIds } : {}),
+    ...(raw.worktree === true ? { worktree: true } : {}),
   };
 }
 
@@ -296,7 +300,7 @@ function diagnosticsTool(deps: IntakeDeps): Record<string, unknown> {
 function graphTool(deps: IntakeDeps): Record<string, unknown> {
   return deps.tool(
     'kanban_create_graph',
-    'Create a linked card graph in one call.',
+    'Create a linked card graph in one call. Decide whether each node needs a separate worktree and pass worktree: true on that node when it does.',
     {
       type: 'object',
       properties: {

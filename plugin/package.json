@@ -1,5 +1,6 @@
 {
   "name": "kanban-flow-opencode-plugin",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "exports": {

@@ -28,9 +28,13 @@ import {
   setCardAssignee,
   stampEventSeqs,
   type TaskCard,
+  resolveRootWorktree,
   validateCardReadyToStart,
+  verifyReturnedWorktreeDirectory,
+  confirmRootWorktreeBinding,
 } from '../domain/index.ts';
 import { assertGuestStartBounds } from './hostSessions.ts';
+import { classifyHostStartUnavailability } from './machineUnavailability.ts';
 
 export type DispatcherPassMode = 'claim';
 
@@ -213,6 +217,7 @@ export type PreparedClaim = {
   readonly prompt: string;
   readonly model?: string;
   readonly hostCallTimeoutMs?: number;
+  readonly directory?: string;
 };
 
 export function prepareNextClaim(options: {
@@ -391,6 +396,7 @@ export function prepareNextClaim(options: {
         };
       }
       const ready = validateCardReadyToStart(board, candidate.id);
+      const worktree = resolveRootWorktree(board, candidate.id);
       const prompt = buildSessionStartPromptWithPin(board, ready, options.boardSlug);
       const model = resolveSessionStartModel(ready);
       assertGuestStartBounds({
@@ -427,6 +433,7 @@ export function prepareNextClaim(options: {
           ...(board.hostCallTimeoutMs === undefined
             ? {}
             : { hostCallTimeoutMs: board.hostCallTimeoutMs }),
+          ...(worktree.directory === undefined ? {} : { directory: worktree.directory }),
         },
       };
     } catch (reason) {
@@ -446,14 +453,57 @@ export function prepareNextClaim(options: {
   return { board, events, mutated, prepared: undefined };
 }
 
+function parkMachineStartFailure(
+  board: BoardState,
+  priorEvents: readonly BoardEvent[],
+  cardId: string,
+  errorText: string,
+  nowIso: string,
+): { readonly board: BoardState; readonly events: readonly BoardEvent[] } {
+  let nextBoard = board;
+  const claimed = nextBoard.tasks.find((task) => task.id === cardId);
+  if (claimed === undefined) {
+    return { board, events: priorEvents };
+  }
+  if (claimed.columnId === 'review' && claimed.reviewAgentPending === true) {
+    nextBoard = failReviewAgentClaim(nextBoard, { id: cardId, reason: errorText, nowIso });
+  } else if (claimed.goalJudgePending === true) {
+    nextBoard = failGoalJudgeClaim(nextBoard, { id: cardId, nowIso });
+  } else if (claimed.columnId === 'triage' && claimed.triageAgentPending === true) {
+    nextBoard = failTriageAgentClaim(nextBoard, { id: cardId, reason: errorText, nowIso });
+  }
+  const current = nextBoard.tasks.find((task) => task.id === cardId);
+  if (
+    current === undefined ||
+    current.columnId === 'blocked' ||
+    current.columnId === 'done' ||
+    current.columnId === 'archived'
+  ) {
+    return { board: nextBoard, events: priorEvents };
+  }
+  const parked = applyBoardCommand(
+    nextBoard,
+    {
+      type: 'blockCard',
+      input: { id: cardId, reason: errorText, blockType: 'capability', nowIso },
+    },
+    priorEvents.length,
+  );
+  return { board: parked.board, events: [...priorEvents, ...parked.events] };
+}
+
 export function applyHostStartFailure(
   board: BoardState,
   events: readonly BoardEvent[],
   cardId: string,
-  errorText: string,
+  reason: unknown,
   nowIso: string,
 ): DispatcherPassResult {
-  const failed = recordStartFailure(board, events, cardId, errorText, nowIso);
+  const errorText = messageOf(reason);
+  const failed =
+    classifyHostStartUnavailability(reason) === undefined
+      ? recordStartFailure(board, events, cardId, errorText, nowIso)
+      : parkMachineStartFailure(board, events, cardId, errorText, nowIso);
   return {
     board: failed.board,
     events: failed.events,
@@ -595,7 +645,28 @@ export function commitClaimAfterStart(options: {
     return { board, events, mutated: false, raceSkipped: true };
   }
   try {
-    const attached = attachClaimedSession(board, {
+    const confirmed = verifyReturnedWorktreeDirectory(board, prepared.cardId, started.directory);
+    const currentRoute = resolveRootWorktree(board, prepared.cardId);
+    if (
+      prepared.directory !== undefined &&
+      currentRoute.directory !== undefined &&
+      currentRoute.directory !== prepared.directory
+    ) {
+      throw new Error('Prepared worktree changed during start');
+    }
+    if (prepared.directory !== undefined && started.directory !== prepared.directory) {
+      throw new Error('Host returned a different working directory');
+    }
+    const bound =
+      confirmed === undefined
+        ? board
+        : confirmRootWorktreeBinding(board, {
+            cardId: prepared.cardId,
+            directory: confirmed,
+            projectId: prepared.projectId,
+            nowIso,
+          });
+    const attached = attachClaimedSession(bound, {
       id: prepared.cardId,
       projectId: prepared.projectId,
       sessionId: started.sessionId,
@@ -631,7 +702,7 @@ export function commitClaimAfterStart(options: {
       board: failed.board,
       events: failed.events,
       mutated: true,
-      raceSkipped: false,
+      raceSkipped: true,
     };
   }
 }

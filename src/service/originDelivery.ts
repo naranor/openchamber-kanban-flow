@@ -78,6 +78,23 @@ function blockedPrompt(cardId: string, reason: string): string | undefined {
   return bounded(`Kanban card ${cardId} is blocked.\nReason: ${reason}`);
 }
 
+function occurrenceAlreadyDelivered(
+  events: readonly BoardEvent[],
+  claimed: ReadonlySet<number>,
+  extra: readonly number[],
+  occurrence: string,
+): boolean {
+  for (const event of events) {
+    if (event.kind !== 'card.blocked' || event.blockOccurrenceId !== occurrence) {
+      continue;
+    }
+    if (claimed.has(event.seq) || extra.includes(event.seq)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function siblingMovedSeq(
   events: readonly BoardEvent[],
   completedSeq: number,
@@ -165,6 +182,16 @@ function planBoard(
       const prompt = blockedPrompt(event.cardId, reason);
       if (prompt === undefined) {
         continue;
+      }
+      if (event.kind === 'card.blocked') {
+        const occurrence = event.blockOccurrenceId;
+        if (
+          occurrence !== undefined &&
+          occurrenceAlreadyDelivered(events, claimed, extra, occurrence)
+        ) {
+          extra.push(event.seq);
+          continue;
+        }
       }
       extra.push(event.seq);
       turns.push({ sessionId, prompt });

@@ -166,6 +166,8 @@ describe('dispatch readiness domain', () => {
     expect(ORCHESTRATOR_PROTOCOL).toContain('board default project');
     expect(ORCHESTRATOR_PROTOCOL).toContain('kanban_diagnostics');
     expect(ORCHESTRATOR_PROTOCOL).toContain('kanban_resolve_blocked');
+    expect(ORCHESTRATOR_PROTOCOL).toContain('kanban_comment');
+    expect(ORCHESTRATOR_PROTOCOL).toContain('kanban_request_triage');
     expect(ORCHESTRATOR_PROTOCOL).toContain('blocked card');
     expect(ORCHESTRATOR_PROTOCOL).not.toContain('This version has no board default project');
   });

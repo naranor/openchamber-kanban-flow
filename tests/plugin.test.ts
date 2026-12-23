@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import plugin from '../src/plugin/index.ts';
-import { loadPluginTools, requireTool, type PluginTool } from './pluginTools.ts';
+import { loadPluginTools, type PluginTool, requireTool } from './pluginTools.ts';
 
 const originalDataDir = process.env.OPENCHAMBER_SERVICE_DATA_DIR;
 const originalOpenchamberDataDir = process.env.OPENCHAMBER_DATA_DIR;
@@ -46,7 +46,11 @@ async function withListenServer(
       chunks.length === 0
         ? undefined
         : (JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown);
-    if (req.url?.startsWith('/v1/session-role') && !req.url.includes('sessionId=worker')) {
+    if (
+      req.url?.startsWith('/v1/session-role') &&
+      !req.url.includes('sessionId=worker') &&
+      !req.url.includes('sessionId=triage')
+    ) {
       res.statusCode = 200;
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ kind: 'orchestrator' }));
@@ -88,6 +92,7 @@ describe('kanban openCode plugin', () => {
     expect(plugin.id).toBe('kanban-flow');
     const registered = Object.keys(await tools()).sort();
     expect(registered).toEqual([
+      'kanban_acquire_lock',
       'kanban_approve_review',
       'kanban_attach',
       'kanban_attachment_read',
@@ -125,6 +130,13 @@ describe('kanban openCode plugin', () => {
     };
     expect(pkg.name).toBe('kanban-flow-opencode-plugin');
     expect(pkg.exports['.']).toBe('./index.js');
+    const bundled = await readFile('plugin/index.js', 'utf8');
+    for (const id of registered) {
+      expect(bundled).toContain(id);
+    }
+    expect(bundled).toContain('id: "kanban-flow"');
+    expect(bundled).toContain('kanban_acquire_lock');
+    expect(bundled).not.toMatch(/from ['"]@/);
   });
 
   test('kanban_diagnostics prints the dispatcher-off line and card reasons', async () => {
@@ -648,6 +660,256 @@ describe('kanban openCode plugin', () => {
       },
     );
     expect(posts).toEqual([]);
+  });
+
+  test('triage session cannot complete the claimed card', async () => {
+    const posts: string[] = [];
+    await withListenServer(
+      (request) => {
+        if (request.url?.startsWith('/v1/session-role')) {
+          return {
+            status: 200,
+            body: { kind: 'triage', boardSlug: 'default', cardId: 'plan' },
+          };
+        }
+        posts.push(request.url ?? '');
+        return { status: 500, body: { error: 'should not post' } };
+      },
+      async () => {
+        const tool = requireTool(await loadPluginTools(), 'kanban_complete');
+        const result = await tool.execute(
+          { cardId: 'plan', summary: 'done', boardSlug: 'default' },
+          { sessionID: 'triage-1' },
+        );
+        expect(result.content).toBe('Triage session cannot use this command');
+      },
+    );
+    expect(posts).toEqual([]);
+  });
+
+  test('kanban_show includes recovery evidence and observations', async () => {
+    await withListenServer(
+      (request) => {
+        if (request.method === 'GET' && request.url?.startsWith('/v1/cards/')) {
+          return {
+            status: 200,
+            body: {
+              id: 'report',
+              title: 'Assemble report',
+              description: 'Write the report',
+              status: 'triage',
+              comments: [{ author: 'orchestrator', text: 'still missing' }],
+              blockReason: 'five inputs missing',
+              blockOccurrenceId: 'occ-1',
+              triageClaimId: 'claim-1',
+              parentIds: [],
+              runAttempts: [{ startedAtIso: 't0', outcome: 'blocked', summary: 'missing files' }],
+              children: [{ id: 'p1', title: 'p1', columnId: 'todo' }],
+            },
+          };
+        }
+        return { status: 404, body: { error: 'Not found' } };
+      },
+      async () => {
+        const shown = await requireTool(await tools(), 'kanban_show').execute({
+          cardId: 'report',
+          boardSlug: 'default',
+        });
+        expect(shown.content).toContain('five inputs missing');
+        expect(shown.content).toContain('occ-1');
+        expect(shown.content).toContain('claim-1');
+        expect(shown.content).toContain('still missing');
+        expect(shown.content).toContain('missing files');
+        expect(shown.content).toContain('p1');
+      },
+    );
+  });
+
+  test('clarify finalize and mixed repair post one recovery write', async () => {
+    const seen: unknown[] = [];
+    await withListenServer(
+      (request) => {
+        if (request.url?.startsWith('/v1/session-role')) {
+          return {
+            status: 200,
+            body: { kind: 'triage', boardSlug: 'default', cardId: 'plan' },
+          };
+        }
+        seen.push(request.body);
+        return {
+          status: 200,
+          body: {
+            board: {
+              tasks: [
+                { id: 'plan', columnId: 'ready' },
+                { id: 'unrelated', columnId: 'todo', title: 'noise' },
+              ],
+            },
+            events: [{ kind: 'card.moved', cardId: 'unrelated' }],
+            receipt: { cardId: 'plan', createdIds: { '0': 'new-1' } },
+          },
+        };
+      },
+      async () => {
+        const clarify = requireTool(await tools(), 'kanban_clarify');
+        const preliminary = await clarify.execute(
+          {
+            boardSlug: 'default',
+            cardId: 'plan',
+            title: 'Plan',
+            description: 'clear',
+          },
+          { sessionID: 'triage-1' },
+        );
+        expect(preliminary.content).not.toContain('unrelated');
+        const finalized = await clarify.execute(
+          {
+            boardSlug: 'default',
+            cardId: 'plan',
+            title: 'Plan',
+            description: 'corrected',
+            finalize: true,
+            claimId: 'claim-1',
+            operationId: 'op-1',
+            evidence: 'brief was wrong',
+            observed: [{ cardId: 'plan', columnId: 'triage', parentIds: [] }],
+            remove: [],
+            add: [],
+          },
+          { sessionID: 'triage-1' },
+        );
+        expect(finalized.content).toContain('plan');
+        expect(finalized.content).not.toContain('unrelated');
+        const mixed = await requireTool(await tools(), 'kanban_decompose').execute(
+          {
+            boardSlug: 'default',
+            cardId: 'plan',
+            kind: 'repair',
+            claimId: 'claim-1',
+            operationId: 'op-2',
+            evidence: 'one producer exists',
+            observed: [{ cardId: 'plan', columnId: 'triage', parentIds: [] }],
+            remove: [{ childId: 'plan', parentId: 'p1' }],
+            add: [{ childId: 'p1', parentId: 'plan' }],
+            children: [
+              {
+                title: 'Appendix',
+                inputs: 'notes',
+                deliverable: 'appendix',
+                verification: 'file exists',
+              },
+            ],
+            childLinks: [{ childIndex: 0, parentCardId: 'plan' }],
+          },
+          { sessionID: 'triage-1' },
+        );
+        expect(mixed.content).toContain('new-1');
+        expect(mixed.content).not.toContain('noise');
+      },
+    );
+    const commands = seen.map(
+      (body) =>
+        (body as { command: { type: string; input: { kind?: string; finalize?: boolean } } })
+          .command,
+    );
+    expect(commands[0]?.type).toBe('specifyTriageCard');
+    expect(commands[1]?.type).toBe('decomposeTriageCard');
+    expect(commands[1]?.input.kind).toBe('repair');
+    expect(commands[1]?.input.finalize).toBe(true);
+    expect(commands[2]?.input.kind).toBe('repair');
+  });
+
+  test('clarify finalize without recovery fields is rejected before HTTP', async () => {
+    const posts: unknown[] = [];
+    await withListenServer(
+      (request) => {
+        posts.push(request.body);
+        return { status: 200, body: { board: { tasks: [] }, events: [] } };
+      },
+      async () => {
+        const result = await requireTool(await tools(), 'kanban_clarify').execute({
+          boardSlug: 'default',
+          cardId: 'plan',
+          title: 'Plan',
+          description: 'x',
+          finalize: true,
+        });
+        expect(result.content.length).toBeGreaterThan(0);
+      },
+    );
+    expect(posts).toEqual([]);
+  });
+
+  test('heartbeat receipt stays compact when unrelated history grows', async () => {
+    const bodies = [
+      {
+        board: { tasks: [{ id: 'a', columnId: 'running' }] },
+        events: [],
+      },
+      {
+        board: {
+          tasks: [
+            { id: 'a', columnId: 'running' },
+            { id: 'z', columnId: 'todo', title: 'unrelated history' },
+          ],
+        },
+        events: [{ kind: 'card.created', cardId: 'z' }],
+      },
+    ];
+    const contents: string[] = [];
+    for (const body of bodies) {
+      await withListenServer(
+        () => ({ status: 200, body }),
+        async () => {
+          const result = await requireTool(await tools(), 'kanban_heartbeat').execute({
+            boardSlug: 'default',
+            cardId: 'a',
+          });
+          contents.push(result.content);
+        },
+      );
+    }
+    expect(contents[0]).toBe(contents[1]);
+    expect(contents[0]).toContain('a');
+    expect(contents[1]).not.toContain('unrelated history');
+  });
+
+  test('kanban_acquire_lock forwards the worker and distinguishes wait', async () => {
+    const acquire = requireTool(await tools(), 'kanban_acquire_lock');
+    expect(
+      (
+        await acquire.execute(
+          { resource: 'image', parentCardId: 'a', boardSlug: 'ops' },
+          { sessionID: '' },
+        )
+      ).content,
+    ).toBe('Caller session is required');
+    await withListenServer(
+      (request) => {
+        if (request.url?.startsWith('/v1/session-role')) {
+          return {
+            status: 200,
+            body: { kind: 'worker', boardSlug: 'ops', cardId: 'a1' },
+          };
+        }
+        expect(request.method).toBe('POST');
+        expect(request.url).toBe('/v1/locks/acquire');
+        expect(request.body).toEqual({
+          boardSlug: 'ops',
+          callerSessionId: 'worker-1',
+          resource: 'image',
+          parentCardId: 'a',
+        });
+        return { status: 200, body: { status: 'waiting', ownerCardId: 'b' } };
+      },
+      async () => {
+        const result = await acquire.execute(
+          { resource: 'image', parentCardId: 'a', boardSlug: 'ops' },
+          { sessionID: 'worker-1' },
+        );
+        expect(result.content).toBe(JSON.stringify({ status: 'waiting', ownerCardId: 'b' }));
+      },
+    );
   });
 
   test('setup without ctx.tool.transform fails', async () => {

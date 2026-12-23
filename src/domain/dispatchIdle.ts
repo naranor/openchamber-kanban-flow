@@ -1,4 +1,5 @@
-import { type BoardState, type TaskCard, cardsInColumn } from './board.ts';
+import { type BoardState, cardsInColumn, type TaskCard } from './board.ts';
+import { resourceWaitCycle } from './resourceLocks.ts';
 
 export const DISPATCHER_OFF_MESSAGE = 'Dispatcher is off: maxConcurrentRunning is unset';
 export const LIMIT_UNSET_MESSAGE = 'limit unset';
@@ -15,7 +16,9 @@ export type DispatchIdleCode =
   | 'future_schedule'
   | 'blocked_needs_input'
   | 'blocked_dependency'
-  | 'blocked_capability';
+  | 'blocked_capability'
+  | 'resource_wait'
+  | 'resource_wait_cycle';
 
 export interface DispatchIdleReason {
   readonly code: DispatchIdleCode;
@@ -61,6 +64,21 @@ export function explainDispatchIdle(
       reasons.push(reason);
     }
   }
+  for (const card of cardsInColumn(board, 'todo')) {
+    const wait = card.resourceWait;
+    if (wait === undefined) {
+      continue;
+    }
+    reasons.push({
+      code: 'resource_wait',
+      message: `Waiting for resource ${wait.resource} held by ${wait.ownerCardId}`,
+      cardId: card.id,
+    });
+  }
+  const cycle = resourceWaitCycle(board);
+  if (cycle !== undefined) {
+    reasons.push({ code: 'resource_wait_cycle', message: cycle });
+  }
   return { reasons };
 }
 
@@ -83,9 +101,13 @@ function blockedReason(card: TaskCard): DispatchIdleReason | undefined {
     };
   }
   if (card.blockType === 'capability') {
+    const cause =
+      card.blockReason === undefined || card.blockReason.trim() === ''
+        ? BLOCKED_CAPABILITY_MESSAGE
+        : `${BLOCKED_CAPABILITY_MESSAGE}: ${card.blockReason}`;
     return {
       code: 'blocked_capability',
-      message: BLOCKED_CAPABILITY_MESSAGE,
+      message: cause,
       cardId: card.id,
     };
   }

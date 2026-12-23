@@ -20,13 +20,13 @@ import {
   type ColumnId,
   type CompletionHandoff,
   cardHasBlockMemory,
-  cardsInColumn,
   cardHasOpenRunAttempt,
   cardShowsFromReviewFlag,
+  cardsInColumn,
   childProgressOf,
+  columnPlacementTargets,
   columnTitle,
   explainDispatchIdle,
-  columnPlacementTargets,
   formatPriority,
   hasLiveSession,
   hotspotPathFromCommentText,
@@ -2769,6 +2769,10 @@ export class SurfaceRenderer {
       card.priority === undefined ? 'Priority: none' : `Priority: ${formatPriority(card.priority)}`;
     const description = divWithClass('card-detail-description', primary);
     renderMarkdown(description, card.description, (url) => this.openUrl(url));
+    if (card.resourceWait !== undefined) {
+      divWithClass('card-detail-resource-wait', primary).textContent =
+        `Waiting for resource ${card.resourceWait.resource} held by ${card.resourceWait.ownerCardId}`;
+    }
     this.paintDetailError(primary, detail);
     const actions = divWithClass('card-detail-actions', primary);
     this.handles.push(

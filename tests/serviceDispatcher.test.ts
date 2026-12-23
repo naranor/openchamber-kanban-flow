@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { GUEST_ATTACH_TEXT_MAX } from '@openchamber/sdk';
+import { GUEST_ATTACH_TEXT_MAX, ServiceHostError } from '@openchamber/sdk';
 import { type BoardState, createEmptyBoard, type TaskCard } from '../src/domain/index.ts';
 import { createServiceApp } from '../src/service/app.ts';
 import type { ServiceSessionControl, StartServiceSession } from '../src/service/hostSessions.ts';
@@ -857,5 +857,119 @@ describe('kanban-18 board dispatcher service', () => {
     const board = (doc.body as { board: BoardState }).board;
     expect(board.tasks.find((task) => task.id === 'leaf')?.columnId).toBe('running');
     expect(starts.some((start) => start.title === 'Leaf')).toBe(true);
+  });
+
+  test('explicit quota or host unavailability on start parks capability', async () => {
+    const { app, memory } = appOf({
+      startSession: async () => {
+        throw new ServiceHostError('provider quota exhausted', 'quota_exhausted', 429);
+      },
+    });
+    memory.files.set(
+      'unused/board-document.json',
+      JSON.stringify(
+        serializeBoardCatalog(
+          catalogOf({
+            ...boardOf(seedReady('a', 'proj')),
+            maxConcurrentRunning: 1,
+            dispatchFailureLimit: 3,
+          }),
+        ),
+      ),
+    );
+    await app.handle({
+      method: 'POST',
+      path: '/v1/dispatcher/tick',
+      headers: auth,
+      body: {},
+    });
+    await drain(app);
+    const doc = await app.handle({
+      method: 'GET',
+      path: '/v1/document',
+      query: { boardSlug: 'default' },
+      headers: auth,
+    });
+    const card = (doc.body as { board: BoardState }).board.tasks.find((task) => task.id === 'a');
+    expect(card?.columnId).toBe('blocked');
+    expect(card?.blockType).toBe('capability');
+    expect(card?.blockReason).toContain('provider quota exhausted');
+    expect(card?.dispatchFailureCount).toBeUndefined();
+    expect(card?.awaitingInput).toBeUndefined();
+  });
+
+  test('host transport unavailability on start parks capability', async () => {
+    const { app, memory } = appOf({
+      startSession: async () => {
+        throw new ServiceHostError('OpenChamber did not answer.', 'HOST_UNAVAILABLE', 0);
+      },
+    });
+    memory.files.set(
+      'unused/board-document.json',
+      JSON.stringify(
+        serializeBoardCatalog(
+          catalogOf({
+            ...boardOf(seedReady('a', 'proj')),
+            maxConcurrentRunning: 1,
+            dispatchFailureLimit: 3,
+          }),
+        ),
+      ),
+    );
+    await app.handle({
+      method: 'POST',
+      path: '/v1/dispatcher/tick',
+      headers: auth,
+      body: {},
+    });
+    await drain(app);
+    const doc = await app.handle({
+      method: 'GET',
+      path: '/v1/document',
+      query: { boardSlug: 'default' },
+      headers: auth,
+    });
+    const card = (doc.body as { board: BoardState }).board.tasks.find((task) => task.id === 'a');
+    expect(card?.columnId).toBe('blocked');
+    expect(card?.blockType).toBe('capability');
+    expect(card?.blockReason).toContain('OpenChamber did not answer.');
+    expect(card?.dispatchFailureCount).toBeUndefined();
+    expect(card?.awaitingInput).toBeUndefined();
+  });
+
+  test('unclassified HTTP start failure stays on the ordinary counter path', async () => {
+    const { app, memory } = appOf({
+      startSession: async () => {
+        throw new ServiceHostError('OpenChamber answered HTTP 500.', 'HOST_UNAVAILABLE', 500);
+      },
+    });
+    memory.files.set(
+      'unused/board-document.json',
+      JSON.stringify(
+        serializeBoardCatalog(
+          catalogOf({
+            ...boardOf(seedReady('a', 'proj')),
+            maxConcurrentRunning: 1,
+            dispatchFailureLimit: 5,
+          }),
+        ),
+      ),
+    );
+    await app.handle({
+      method: 'POST',
+      path: '/v1/dispatcher/tick',
+      headers: auth,
+      body: {},
+    });
+    await drain(app);
+    const doc = await app.handle({
+      method: 'GET',
+      path: '/v1/document',
+      query: { boardSlug: 'default' },
+      headers: auth,
+    });
+    const card = (doc.body as { board: BoardState }).board.tasks.find((task) => task.id === 'a');
+    expect(card?.columnId).toBe('ready');
+    expect(card?.dispatchFailureCount).toBe(1);
   });
 });

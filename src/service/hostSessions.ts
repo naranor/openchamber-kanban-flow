@@ -11,6 +11,7 @@ export type ServiceSessionStartInput = {
   readonly projectId: string;
   readonly title: string;
   readonly model?: string;
+  readonly directory?: string;
 };
 
 export type ServiceSessionStarted = {
@@ -122,11 +123,16 @@ export function createHostSessionStarter(host: ServiceHost): StartServiceSession
         : input.model.trim().length === 0
           ? undefined
           : input.model.trim();
+    if (input.directory !== undefined && input.directory.trim() === '') {
+      throw new Error('Worktree directory is required');
+    }
+    const directory = input.directory;
     const started = await host.sessions.start({
       prompt: input.prompt.trim(),
       projectId: input.projectId,
       title: input.title.trim(),
       ...(model === undefined ? {} : { model }),
+      ...(directory === undefined ? {} : { directory }),
     });
     return { sessionId: started.sessionId, directory: started.directory };
   };

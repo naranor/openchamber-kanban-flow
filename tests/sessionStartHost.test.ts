@@ -136,7 +136,6 @@ describe('validateStartSessionInput and SDK bounds', () => {
       url: 'u'.repeat(GUEST_ATTACH_URL_MAX),
       projectId: ' p1 ',
       text: 'x'.repeat(GUEST_ATTACH_TEXT_MAX),
-      worktree: true,
       navigation: 'preserve',
     });
   });
@@ -159,7 +158,6 @@ describe('startHostSession and openHostSession', () => {
       url: 'kanban-flow://card/c1',
       text: 'Title: Implement card\nCard: c1',
       projectId: 'proj-1',
-      worktree: true,
       navigation: 'preserve',
     });
 
@@ -266,5 +264,13 @@ describe('startHostSession and openHostSession', () => {
     });
     await expect(openHostSession(fake.host, 'ses-2')).rejects.toThrow('open failed');
     expect(fake.openSessionCalls).toBe(3);
+  });
+
+  test('forwards an explicit worktree request and an existing directory', () => {
+    expect(validateStartSessionInput(validInput({ worktree: true })).worktree).toBe(true);
+    expect(
+      validateStartSessionInput(validInput({ worktree: { kind: 'existing', directory: '/wt/c1' } }))
+        .worktree,
+    ).toEqual({ kind: 'existing', directory: '/wt/c1' });
   });
 });
