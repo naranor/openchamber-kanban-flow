@@ -839,41 +839,46 @@ The service and plugin MUST NOT call a model and MUST NOT import `src/host/gener
 
 ### Requirement: Triage column session events retry instead of review
 
-`findSessionCards` for a terminal session event MUST also match a card in `triage` whose `assigneeSessionId` equals the event session id. For that card, `turn-finished` and `turn-failed` MUST NOT apply `requestReview`. They MUST omit `assigneeSessionId` and `triageAgentPending`, MUST leave `columnId` as `triage` unless the shared failure limit parks the card, MUST set `triageAgentError`, and MUST enqueue a claim pass. A triage-agent crash, interrupt, empty end, or `turn-failed` is an accident: the card MUST NOT move to `todo` (that column is only for a successful decompose leave or an explicit guest `leaveTriageToTodo`). The error text for `turn-finished` MUST be `Triage agent ended without decompose`. The error text for `turn-failed` MUST be the living turn-failed reason. `turn-finished` on a triage card MUST NOT increment `dispatchFailureCount`. `turn-failed` on a triage card MUST use the unified counter in `board-dispatcher`: unset limit leaves the count omitted and the card in `triage`; a count still below the limit leaves the card in `triage` with the count stored; a count at the limit MUST `blockCard` with `needs_input` and that turn-failed reason. `question-asked` and `permission-asked` on that triage card MUST still use the living await-input path only when the card is `running`; on a `triage` card they MUST be ignored without a column change.
+Terminal session events MUST match only the still-attached Triage claim. They MUST NOT request review. Clear the active session and pending flag. An ordinary `turn-failed` MUST retain its failure reason and follow the unified dispatcher policy. A `turn-finished` without a committed decision MUST report `Triage agent ended without a decision` without incrementing the failure counter or automatically replaying the unchanged claim. It MUST NOT be mistaken for a successful split. Only fresh eligible work may start on a later wake. Question and permission events on Triage remain outside the Running awaiting-input flow.
+
+#### Scenario: Late host event
+
+- **WHEN** the old Triage session reports termination after a successful repair or another attachment
+- **THEN** the committed outcome and any newer claim remain unchanged
 
 #### Scenario: Turn finished on a triage card stores the error
 
-- **WHEN** `turn-finished` arrives for a session id attached to a card in `triage` that has no `triageDecomposedChildIds` and `dispatchFailureLimit` is unset
-- **THEN** the card stays in `triage`, `assigneeSessionId` is omitted, `triageAgentError` is `Triage agent ended without decompose`, `dispatchFailureCount` is omitted, and a claim pass is enqueued
+- **WHEN** a Triage session ends without a terminal decision
+- **THEN** the error is visible, no worker or review is started and another tick does not launch the same claim again
 
 #### Scenario: Turn finished does not request review
 
-- **WHEN** the same triage turn-finished event is planned
-- **THEN** the card column is not `review`
+- **WHEN** a Triage session finishes unexpectedly
+- **THEN** the service emits no `requestReview` command
 
 #### Scenario: Triage turn-failed at the limit blocks
 
-- **WHEN** `dispatchFailureLimit` is 1 and `turn-failed` arrives for a triage card with a session
-- **THEN** the card is `blocked` with `blockType: 'needs_input'` and the turn-failed reason, and it is not left in `triage`
+- **WHEN** an ordinary failed Triage turn exhausts the configured failure limit
+- **THEN** the card parks in Blocked with no attached Triage session
 
 ### Requirement: Successful triage composite clears the agent session
 
-When `decomposeTriageCard` kind `decompose` mutates a card that had `assigneeSessionId`, the resulting card MUST omit `assigneeSessionId`, `triageAgentPending`, and `triageAgentError`. After the document write the service MUST best-effort `sessions.stop` that previous id and MUST NOT fail the apply when stop fails. `specifyTriageCard` and decompose `kind: 'specify'` MUST keep the card in `triage`, MUST keep `assigneeSessionId` when set (so the same agent turn can call decompose next), and MUST NOT call `sessions.stop`. The idempotent decompose no-op (`notice: triage_children_already_created`) MUST NOT stop a session and MUST NOT write.
+Mutating `kind: 'decompose'`, terminal `kind: 'repair'` and a terminal Triage block MUST clear the pending flag, error and assignment, commit before best-effort stop, and preserve the result if stop fails. Only stop the previous attached session. Preliminary `specifyTriageCard` and `kind: 'specify'` MUST keep the session and Triage placement. A replay or `triage_children_already_created` notice MUST NOT write or stop any session.
 
 #### Scenario: Decompose clears the triage session
 
-- **WHEN** `decomposeTriageCard` kind decompose succeeds for a triage card that has `assigneeSessionId`
-- **THEN** the parent omits `assigneeSessionId` and `triageAgentError`, and the service best-effort stops that session id
+- **WHEN** an attached Triage agent commits a fresh graph
+- **THEN** the attachment clears and the service stops that session after commit
 
 #### Scenario: Specify does not stop the triage session
 
-- **WHEN** `specifyTriageCard` succeeds for a triage card that has `assigneeSessionId`
-- **THEN** the card stays in `triage` with that `assigneeSessionId`, and `sessions.stop` is not called
+- **WHEN** the agent corrects a brief provisionally and then finalizes the existing links
+- **THEN** the preliminary write retains the session and the committed terminal write clears it without requiring a child
 
 #### Scenario: Replay does not create children or stop a session
 
-- **WHEN** `decomposeTriageCard` kind decompose runs for a card that already has `triageDecomposedChildIds`
-- **THEN** the response notice is `triage_children_already_created`, the child set is unchanged, and `sessions.stop` is not called
+- **WHEN** a delivered command is replayed while a later session is attached
+- **THEN** neither the graph nor the new session is affected
 
 ### Requirement: Service start sweeps gone sessions
 
@@ -900,29 +905,34 @@ When `decomposeTriageCard` kind `decompose` mutates a card that had `assigneeSes
 
 ### Requirement: Origin turns are sent once per event
 
-After a catalog write that changes a board, and once after the catalog is loaded, the service MUST run origin delivery for each board. A subscription root that receives `card.completed` MUST produce one `sessions.send` to that subscription's `originSessionId`. The same transition's `card.moved` event with `toColumnId` `done` for that card MUST be claimed and MUST NOT produce a second send. A subscription root that receives `card.moved` to `done` without a `card.completed` for that card MUST produce one send. A `card.blocked` or `card.awaiting_input` event whose card is the root or a transitive child via `parentIds` MUST produce one send. Child `card.completed` MUST NOT send. The service MUST append each claimed `seq` to `originDeliveredSeqs` and persist that board before `sessions.send`. A seq already present MUST NOT send again, including after a new process loads the document. A send error MUST leave the claim in place. Exhausted dispatch failure MUST be delivered only as the `card.blocked` event that `noteDispatchFailure` already appends when the count reaches `dispatchFailureLimit`, with no extra turn.
+Scan after catalog changes and on load. For a subscribed root, `card.completed` and its corresponding move to Done MUST produce one send; a direct move to Done without completion also produces one. Child completion MUST NOT send. A new `card.blocked` or `card.awaiting_input` on the root or a transitive descendant MUST produce one send to its origin. A Triage restatement of the same unresolved occurrence MUST be recorded without starting another origin turn. A fresh occurrence MUST remain deliverable even with identical wording. A dispatcher park MUST NOT generate an extra turn.
 
-The done prompt MUST be `Kanban root <cardId> is done.` followed by a newline and, only for a `card.completed` trigger, `Completion summary: <summary>` using that event's `summary`. When the root has one or more attachments, the prompt MUST then include a newline, `Attachments:`, and one absolute path per attachment. The blocked prompt MUST be `Kanban card <cardId> is blocked.` followed by a newline and `Reason: <reason>`, where `<reason>` is the `card.blocked` reason, or `awaiting input (<kind>)` for `card.awaiting_input`. A prompt longer than `GUEST_ATTACH_TEXT_MAX` MUST NOT send and MUST NOT claim that seq.
-
-#### Scenario: Root done sends one turn
-
-- **WHEN** subscribed root `root` is completed with summary `shipped` and one attachment
-- **THEN** `sessions.send` is called once for the origin session with a prompt that contains `Kanban root root is done.`, `Completion summary: shipped`, and that attachment's absolute path, and a second scan sends nothing
+Preserve `Kanban root <cardId> is done.` with optional completion summary and attachment paths, and `Kanban card <cardId> is blocked.` with `Reason: <reason>` or `Reason: awaiting input (<kind>)`. Prompts beyond the SDK's `GUEST_ATTACH_TEXT_MAX` MUST NOT be sent or claimed. Persist `originDeliveredSeqs` before sending, including paired move events, and retain claims after send errors. Recovery occurrence identity MUST remain stable across restarts and event renumbering.
 
 #### Scenario: Blocked sends one turn with the reason
 
-- **WHEN** a card in the subscribed tree is blocked with reason `need a decision`
-- **THEN** `sessions.send` is called once with `Kanban card <id> is blocked.` and `Reason: need a decision`, and reloading the saved document does not send again
+- **WHEN** a new unresolved cause first blocks an origin-linked card
+- **THEN** the origin receives a single turn with that cause
 
 #### Scenario: Exhausted park is one blocked turn
 
-- **WHEN** a subscribed card's dispatch failure count reaches `dispatchFailureLimit` and the service parks it with `blockCard`
-- **THEN** `sessions.send` is called once with that failure text as the reason and is not called a second time for the same park
+- **WHEN** an exhausted park produces both block and exhaustion events
+- **THEN** only one Blocked turn is sent for the obstacle
 
 #### Scenario: Restart does not repeat a claimed seq
 
-- **WHEN** the document already lists the done event seq in `originDeliveredSeqs` and the process starts again
-- **THEN** `sessions.send` is not called for that seq
+- **WHEN** Triage confirms the same unresolved occurrence and the service reloads the catalog
+- **THEN** the original block and its explanation remain visible with no further `sessions.send` for the occurrence
+
+#### Scenario: A different attempt hits the same problem
+
+- **WHEN** a new worker attempt reports the same text as a previously delivered block
+- **THEN** that new occurrence is notified once rather than suppressed by text matching
+
+#### Scenario: Root done sends one turn
+
+- **WHEN** the root has a completion, a corresponding move and attachments
+- **THEN** one prompt includes the summary and paths and reloading does not repeat it
 
 ### Requirement: APPLY_TYPES includes applyAutonomyProfile
 
@@ -932,3 +942,30 @@ The done prompt MUST be `Kanban root <cardId> is done.` followed by a newline an
 
 - **WHEN** apply sends `applyAutonomyProfile` with a valid `nowIso` on a board that omits the profile fields and omits `defaultProjectId`
 - **THEN** the board stores the four `AUTONOMY_MODE_PROFILE` values, still omits `defaultProjectId`, and the apply succeeds once
+
+### Requirement: Atomic and replayable Triage repair
+
+The service MUST validate board, caller, active claim, observed card and affected graph under the catalog queue. Compare the expected state of each affected card and incident link set, not unrelated board activity. Stage edits and placements in memory and publish a single validated catalog update with contiguous events. Only after commit may the service emit and wake dispatch. Stale or unauthorized edits MUST fail without partial writes. Host calls MUST remain outside the mutex.
+
+#### Scenario: Concurrent worker changes the graph
+
+- **WHEN** a producer or one of its observed links changes between inspection and apply
+- **THEN** the stale repair is refused, the concurrent change survives, and the agent must reread before editing
+
+### Requirement: Stable repair identity
+
+Scope a repair identity to the board, card, claim and operation. An authorized identical replay MUST return the original result including any created IDs without extra writes, emits, stops or wakes. Reuse with different inputs MUST fail. A journal position alone MUST NOT identify a recovery.
+
+#### Scenario: Lost acknowledgement
+
+- **WHEN** the client repeats an already committed repair after restart
+- **THEN** the original receipt is returned without recreating work, even though the claim has ended
+
+### Requirement: Resource acquisition is a serialized worker operation
+
+Authenticated `POST /v1/locks/acquire` MUST accept the board slug, caller session, resource and parent ID. Derive the worker from its live claim. Under the catalog queue, check ownership and persist grant or contention with the affected attempt. A contending worker MUST receive a wait result rather than apparent permission. The endpoint MUST NOT expose the full board or require a model call.
+
+#### Scenario: Conflicting acquisition
+
+- **WHEN** concurrent requests target a free key in the same resource namespace
+- **THEN** one owner is committed and the competing worker is parked without a window for a second grant

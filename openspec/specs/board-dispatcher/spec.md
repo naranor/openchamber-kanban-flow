@@ -36,64 +36,64 @@ Claiming MUST run only when `BoardState.maxConcurrentRunning` is a positive inte
 
 ### Requirement: Dispatcher service session start and failure park
 
-For each claim candidate the service MUST use a two-phase claim: (1) under the catalog mutex, validate claim-eligible ready card, apply a domain claim that moves the card to `running` with an open attempt and **without** `assigneeSessionId`, (2) outside the mutex call `ServiceHost.sessions.start` with the frozen `PreparedClaim` prompt/model (same model mapping and guest bounds as today), (3) under the mutex attach `assigneeSessionId` when the card is still the claimed running card without a session; on attach success keep `dispatchFailureCount`. If start fails, under the mutex return the card to `ready`, close the open attempt as `abandoned` without summary when present, and apply failure-count / park rules below. If after start the card is no longer the claimed target, best-effort `sessions.stop` the orphan id (log stop failure; MUST NOT fail the pass) and MUST NOT increment failure count for a pure race skip.
+Under the catalog mutex the dispatcher MUST check project assignment, live children, outstanding resource waits, schedule, capacity, runtime pin, required worktree and SDK bounds. It MUST freeze the prompt, model and any confirmed directory and move an eligible worker to Running with an open attempt but no session. Call `sessions.start` outside the mutex. Revalidate the attempt, directory and eligibility before attachment. Attach success MUST retain the failure count. On a pure race, skip attachment without charging a failure and best-effort stop the orphan, logging stop failures.
 
-Preflight (`validateCardReadyToStart`, WithPin prompt, model mapping, guest bounds) MUST match the living rules. Ready cards missing `assigneeProjectId` MUST fail preflight before claim. When `dispatchFailureLimit` is unset, start failures MUST leave `dispatchFailureCount` untouched/omitted. When the limit is set: pre-host, host, and attach-after-start failures MUST leave/return the card `ready`, increment `dispatchFailureCount`, and when count ≥ limit park via `blockCard` with `blockType: 'needs_input'` and reason equal to the last error text (destination always `blocked` per `block-unblock`). The same card MUST NOT be retried again inside the same pass after a failure. Host 429 / `ServiceHostError` MUST count as start failure with no silent retry. Successful attach MUST keep `dispatchFailureCount`. Unblock that returns a card to ready MUST omit `dispatchFailureCount` when present (B14).
+On start failure the service MUST close an open attempt as abandoned without a summary, clear the claim, and follow the unified counter rules. Host failures including HTTP 429 MUST NOT be silently retried. A failed card MUST NOT be retried within the same pass. Unblocking to Ready clears the counter.
 
 #### Scenario: Successful claim starts session and keeps failure count
 
-- **WHEN** a ready assigned card is claimed and `sessions.start` returns a session id and attach succeeds
-- **THEN** the card is `running` with that `assigneeSessionId`, run history has an open attempt, and an existing `dispatchFailureCount` is kept
+- **WHEN** an eligible worker start succeeds
+- **THEN** the Running card has an attached session, an open attempt and its existing failure count
 
 #### Scenario: Successful two-phase claim attaches session and keeps failure count
 
-- **WHEN** a ready assigned card completes phase-1 claim without `assigneeSessionId`, then `sessions.start` returns a session id and attach succeeds
-- **THEN** the card is `running` with that `assigneeSessionId`, run history has an open attempt, and an existing `dispatchFailureCount` is kept
-
-#### Scenario: Host start failure increments and parks at limit
-
-- **WHEN** `dispatchFailureLimit` is 2, the card already has `dispatchFailureCount` 1, and `sessions.start` fails after phase-1 claim
-- **THEN** after rollback the card is parked via `blockCard` needs_input with the error as reason
+- **WHEN** the prepared unsessioned claim is still current after the host responds
+- **THEN** attachment preserves the attempt and count
 
 #### Scenario: Without failure limit count is not written
 
-- **WHEN** `dispatchFailureLimit` is unset and `sessions.start` fails after phase-1 claim
-- **THEN** the card is `ready` without `assigneeSessionId` and `dispatchFailureCount` remains omitted
+- **WHEN** an ordinary start fails with no configured failure limit
+- **THEN** the service does not manufacture a counter
 
 #### Scenario: Host start failure rolls claim back to ready
 
-- **WHEN** after phase-1 claim `sessions.start` fails and `dispatchFailureLimit` is unset
-- **THEN** the card is `ready` without `assigneeSessionId` and `dispatchFailureCount` remains omitted
+- **WHEN** an ordinary host error rolls back an otherwise eligible claim with no limit
+- **THEN** it returns to Ready without an assigned session
 
 #### Scenario: Race skip after host start does not increment
 
-- **WHEN** after `sessions.start` returns, mutex revalidation finds `assigneeSessionId` already set or the card no longer claimable without being the attach target
-- **THEN** the dispatcher skips attach for that card without incrementing `dispatchFailureCount`
+- **WHEN** a successful host start no longer matches the claim under the mutex
+- **THEN** the stale session is stopped rather than attached and a pure race does not count as a failed attempt
 
 #### Scenario: Race skip stops the orphan session
 
-- **WHEN** after `sessions.start` returns, mutex revalidation finds the card missing or no longer the claim target
-- **THEN** the dispatcher skips attach, logs the orphan `sessionId`, and best-effort calls `sessions.stop` for that id
+- **WHEN** another session has attached before the original request returns
+- **THEN** the service stops only the orphan, retaining the newer attachment
 
 #### Scenario: Race after start stops orphan session
 
-- **WHEN** after `sessions.start` returns, mutex revalidation finds the card missing or no longer the claim target
-- **THEN** the dispatcher skips attach, logs the orphan `sessionId`, and best-effort calls `sessions.stop` for that id
+- **WHEN** the target disappears during launch
+- **THEN** the returned session is stopped outside the mutex and stop failures are logged
 
 #### Scenario: Claim forwards card model
 
-- **WHEN** a ready card has `model: 'm1'` and `modelProvider: 'p1'` and is claimed
-- **THEN** `sessions.start` receives `model: 'p1/m1'` and the WithPin prompt
+- **WHEN** a card pins a provider and model
+- **THEN** the host receives the resolved provider/model and pinned prompt
 
 #### Scenario: Frozen pin after prepare
 
-- **WHEN** `prepareNextClaim` freezes a prompt/model and the card’s pin is edited before `sessions.start`
-- **THEN** the dispatcher still uses the frozen `PreparedClaim` values for that claim
+- **WHEN** the configured model changes after preparation
+- **THEN** the prepared claim uses its frozen model and prompt and cannot attach to a different worktree
+
+#### Scenario: Host start failure increments and parks at limit
+
+- **WHEN** a start failure reaches the board's configured failure limit
+- **THEN** the attempt is closed and the card parks in Blocked with its actual error and no active worker
 
 #### Scenario: Unblock clears dispatch failure count
 
-- **WHEN** a ready card after unblock still had `dispatchFailureCount: 2` before the unblock command completed
-- **THEN** the stored card omits `dispatchFailureCount`
+- **WHEN** unblock returns a card to Ready
+- **THEN** the previous dispatch failure count is absent
 
 ### Requirement: Dispatcher wake tick coalesce and mutex split
 
@@ -417,92 +417,104 @@ Any domain or service path that moves a card out of `running` except `blockAwait
 
 ### Requirement: Dispatch idle reasons
 
-The domain MUST export `explainDispatchIdle(board, nowIso)`. The result MUST list only these reasons. When `maxConcurrentRunning` is unset, the first reason MUST be `{ code: 'dispatcher_off', message: 'Dispatcher is off: maxConcurrentRunning is unset' }` with no `cardId`, including when there are no `ready` cards. When `dispatchFailureLimit` is unset, the next board-level reason MUST be `{ code: 'failure_limit_unset', message: 'limit unset' }` with no `cardId`. When `dispatchFailureLimit` is set, that reason MUST be absent. Each `ready` card, in `cardsInColumn` order, MUST then contribute, in this order, only the reasons that apply: `missing_project` with message `Project is required to start` when the card has no project and `defaultProjectId` is unset; `future_schedule` with message `Scheduled start is in the future` when `scheduledAtIso > nowIso`. A ready card that the default project would fill MUST NOT receive `missing_project`. After those ready reasons, each card in `cardsInColumn(board, 'blocked')` MUST contribute exactly one reason: `blocked_needs_input` with message `Blocked needs input` when `blockType` is `needs_input` and `awaitingInput` is omitted; `blocked_needs_input` with message `Blocked needs input: <kind>` when `awaitingInput` is set; `blocked_dependency` with message `Blocked on a dependency` when `blockType` is `dependency`; `blocked_capability` with message `Blocked on capability` when `blockType` is `capability`. No reason MAY name a full cap. `failure_limit_unset` MUST NOT by itself stop a claim pass. The board UI MUST render `section.board-dispatch-idle` outside the settings dialog when the list is non-empty, one line per reason, and MUST omit that section when the list is empty. `GET /v1/boards/:slug/dispatch-idle` MUST require bearer auth, MUST use the service clock as `nowIso`, MUST return `200` `{ reasons }` for an active board, and MUST use the same unknown-or-archived slug error as `GET /v1/document`. `kanban_diagnostics` MUST print each reason as `<cardId>: <message>` when `cardId` is set and as `<message>` when it is not.
+`explainDispatchIdle(board, nowIso)` MUST retain ordered board reasons `dispatcher_off` and `failure_limit_unset` for absent settings, followed by Ready reasons `missing_project` only without an effective project and `future_schedule` for a future start, then Blocked reasons `blocked_needs_input` including any input kind, `blocked_dependency` or `blocked_capability`. Preserve their existing messages. Add outstanding To Do resource waits with card ID, key and owner, and expose machine diagnostics without claiming a human answer is needed. Open parents and full capacity MUST NOT appear as impediments. An unset failure limit alone MUST NOT disable dispatch.
+
+The authenticated `GET /v1/boards/:slug/dispatch-idle` MUST use service time and the active-board lookup, returning `{ reasons }`. `kanban_diagnostics` MUST print one reason per line with a card ID prefix when present. Both surfaces MUST show a nonempty `section.board-dispatch-idle` outside settings only when there are reasons.
 
 #### Scenario: Unset cap is the dispatcher-off reason
 
-- **WHEN** `explainDispatchIdle` runs for a board with no `maxConcurrentRunning`
-- **THEN** the reasons include `dispatcher_off` and message `Dispatcher is off: maxConcurrentRunning is unset`
+- **WHEN** the dispatcher is unconfigured
+- **THEN** the first reason is `Dispatcher is off: maxConcurrentRunning is unset`
 
 #### Scenario: Missing project is reported only without a default
 
-- **WHEN** a `ready` card has no project and `defaultProjectId` is unset
-- **THEN** the reasons include that card id with `missing_project` and message `Project is required to start`
+- **WHEN** a Ready card has neither an assignment nor a configured project
+- **THEN** its reason is `Project is required to start`
 
 #### Scenario: Default project suppresses the missing-project reason
 
-- **WHEN** a `ready` card has no project, `defaultProjectId` is `p1`, and `maxConcurrentRunning` is `1`
-- **THEN** the reasons do not include `missing_project` for that card
+- **WHEN** an unassigned Ready card can use the configured project
+- **THEN** no missing-project reason is emitted
 
 #### Scenario: Future schedule is reported
 
-- **WHEN** a `ready` card has `scheduledAtIso` after `nowIso`
-- **THEN** the reasons include `future_schedule` with message `Scheduled start is in the future` for that card
+- **WHEN** the scheduled start is later than the service clock
+- **THEN** the message is `Scheduled start is in the future`
 
 #### Scenario: Blocked cards are reported after ready reasons
 
-- **WHEN** one blocked card has `blockType` `needs_input` and `awaitingInput` `question`, and another has `blockType` `dependency`
-- **THEN** the reasons include `Blocked needs input: question` and `Blocked on a dependency` with those card ids, after any ready reasons
+- **WHEN** Ready and Blocked cards both have reasons
+- **THEN** Ready diagnostics precede the blocked messages and retain their card IDs
 
 #### Scenario: Board shows the idle section
 
-- **WHEN** the board is painted and `maxConcurrentRunning` is unset
-- **THEN** `section.board-dispatch-idle` is in the document outside the settings dialog and its text includes `Dispatcher is off: maxConcurrentRunning is unset`
+- **WHEN** the reasons change from non-empty to empty
+- **THEN** the visible idle section outside settings disappears
 
 #### Scenario: Unset failure limit shows the warning
 
-- **WHEN** `dispatchFailureLimit` is omitted
-- **THEN** `explainDispatchIdle` includes `failure_limit_unset` with message `limit unset` and no `cardId`, and the painted idle section includes `limit unset`
+- **WHEN** the board has no dispatch failure limit
+- **THEN** the board reports `limit unset` without disabling claims on that basis
 
 #### Scenario: A set failure limit omits the warning
 
-- **WHEN** `dispatchFailureLimit` is `2` and `maxConcurrentRunning` is `1` and no ready or blocked card has an idle reason
-- **THEN** `explainDispatchIdle` does not include `failure_limit_unset` and the idle section is omitted
+- **WHEN** the board has a configured failure limit
+- **THEN** no `failure_limit_unset` reason appears
+
+#### Scenario: Mixed causes
+
+- **WHEN** the board contains a pending question, an infrastructure failure and a lock waiter
+- **THEN** the UI and diagnostics distinguish the question, machine cause and resource owner without reporting an open parent as a blocker
 
 ### Requirement: Triage cards are claim candidates after ready cards
 
-A claim pass that already selects ready candidates MUST then select triage candidates from unfiltered `board.tasks` where `columnId === 'triage'`, `triageDecomposedChildIds` is omitted, `assigneeSessionId` is omitted, and `triageAgentPending` is omitted. Triage order MUST match `compareCards` / `cardsInColumn(board, 'triage')`. Ready candidates MUST be considered before triage candidates. `autoDecompose` MUST NOT be read. The same `maxConcurrentRunning` rule applies: when it is unset the pass starts zero sessions, including triage. Slot count for both caps MUST be the number of tasks with `columnId === 'running'` plus triage tasks that have `triageAgentPending: true` or an `assigneeSessionId`. The per-project cap MUST use the card project when set, otherwise `defaultProjectId` when that value is non-blank. A triage card with neither MUST fail preflight with `Project is required to start` and MUST NOT be claimed.
-
-#### Scenario: Unset cap does not start a triage card
-
-- **WHEN** a claim pass runs with `maxConcurrentRunning` unset and a triage card has a project and no decompose marker
-- **THEN** the pass starts zero sessions
+After eligible Ready workers, the dispatcher MUST select Triage cards from unfiltered `board.tasks` in `cardsInColumn` order. It MUST exclude pending, attached or already settled claims and MUST NOT exclude a newly requested pass because of a previous decomposition marker. It MUST NOT consult `autoDecompose`. Existing global and project capacity rules apply, including pending and attached Triage slots. An unset `maxConcurrentRunning` disables starts. Resolve the assigned project, then the explicitly configured board default; if neither exists fail before claim with `Project is required to start`.
 
 #### Scenario: Triage card is claimed after ready cards
 
-- **WHEN** `maxConcurrentRunning` is 1 and both one eligible ready card and one eligible triage card exist
-- **THEN** the ready card is claimed and the triage card is not claimed on that pass
+- **WHEN** only one configured slot remains and both candidates are eligible
+- **THEN** the Ready worker starts first
 
 #### Scenario: Triage card starts when capacity remains
 
-- **WHEN** `maxConcurrentRunning` is set, no ready candidate remains, and a triage card has a project, no marker, no session, and no pending flag
-- **THEN** the pass prepares that triage card
+- **WHEN** a marked card explicitly reenters Triage and capacity remains after Ready claims
+- **THEN** it is eligible once, and another pass cannot claim it while pending or attached
 
 #### Scenario: Marked or in-flight triage cards are skipped
 
-- **WHEN** a triage card has `triageDecomposedChildIds` or `assigneeSessionId` or `triageAgentPending: true`
-- **THEN** it is not selected as a triage candidate
+- **WHEN** a marked card has a settled claim with no fresh request, or a claim is pending or attached
+- **THEN** another pass skips it; provenance alone never excludes a fresh request
+
+#### Scenario: Unset cap does not start a triage card
+
+- **WHEN** `maxConcurrentRunning` is unset
+- **THEN** neither a fresh nor a returning Triage card starts
 
 ### Requirement: Triage claim keeps the column and uses the triage prompt
 
-Triage phase 1, under the catalog mutex, MUST set `triageAgentPending: true` on the card, MUST omit `triageAgentError`, and MUST leave `columnId` as `triage`. It MUST NOT use `claimCardRunning`. Outside the mutex the service MUST call `sessions.start` with `buildTriageAgentPrompt` for that card and the board slug, and with the project id stamped in the same way as a ready claim (existing project, else `defaultProjectId` via `setCardAssignee` and `card.assigned`). On attach the card MUST be in `triage` with that `assigneeSessionId`, `triageAgentPending` omitted, and `triageAgentError` omitted. On start failure the card MUST stay in `triage`, `triageAgentPending` MUST be omitted, `assigneeSessionId` MUST be omitted, and `triageAgentError` MUST be the error text. Failure counting and `blockCard` parking MUST follow the living ready-claim rules, using the same `dispatchFailureLimit`: unset leaves `dispatchFailureCount` omitted; when set, the count increments and a count at the limit parks with `blockType: 'needs_input'`. The same card MUST NOT be retried again inside the same pass after a failure. The service MUST NOT call a model.
+Phase one MUST set `triageAgentPending`, clear `triageAgentError`, stamp the resolved project with its assignment event if needed, and keep the card in Triage without opening a worker attempt. Start the host session outside the mutex using `buildTriageAgentPrompt`. The service MUST NOT call a model. Successful attachment sets `assigneeSessionId` and clears pending/error. A failed start clears pending/session, records the diagnostic and follows the unified counter rules.
 
-`buildTriageAgentPrompt` MUST include `boardSlug`, the card id, the card title, the card description, and these lines: `This card is in triage`, `kanban_clarify`, `kanban_decompose`, `Do not call kanban_complete`, `Do not implement the task`, `Preserve the deliverable type`, `Build a child hierarchy`, `Do not start child work`, `Do not ask the user any question`, and `Do not investigate`. It MUST forbid implementing the card work in this turn, investigating or reading the codebase in this turn, and asking the user; it MUST require preserving the card’s deliverable type (report/research/text stay that outcome; software children only when the card asks for software) with a weather-report example; it MUST require a child hierarchy where same-parent siblings may run in parallel, nesting is sub-work, and the parent becomes Ready only when those children are Done or Archived, teaching `parentChildIndex` links; when the card is vague it MUST instruct the agent to invent a reasonable specification and child split itself. It MUST NOT instruct the agent to finish with `kanban_request_review` or `kanban_block`, and MUST NOT frame implement/fix/patch/optimize/ship as the default child-card outcomes.
+The prompt MUST contain the supplied board slug, card ID, title and description, distinguish instructions from card data, and direct the agent to inspect the current card, history, decisions and existing producers using board reads. It MUST preserve the deliverable type with the weather report example, teach producer-as-child links including `parentChildIndex`, allow clarification without children, and permit `kanban_block` if progress is impossible. It MUST forbid invented requirements, duplicate tasks, implementation, repository investigation, starting children, direct user interrogation and completing or reviewing the work. It MUST NOT require a split.
 
 #### Scenario: Successful triage claim stays in triage
 
-- **WHEN** a triage card with project `p1` is claimed and `sessions.start` returns a session id
-- **THEN** the card is in `triage` with that `assigneeSessionId`, `triageAgentPending` is omitted, and the prompt passed to `sessions.start` contains `kanban_decompose` and the card id
+- **WHEN** a Triage session attaches
+- **THEN** the card stays in Triage with its session ID and no pending flag
+
+#### Scenario: Unchanged missing inputs
+
+- **WHEN** the prior run and orchestrator comment both identify unavailable inputs
+- **THEN** the agent can inspect that evidence, reuse existing producers or return to Blocked, without being instructed to manufacture a split
 
 #### Scenario: Start failure stores triageAgentError
 
-- **WHEN** `sessions.start` fails for a triage claim and `dispatchFailureLimit` is unset
-- **THEN** the card stays in `triage` without `assigneeSessionId` and without `triageAgentPending`, and `triageAgentError` equals the error text
+- **WHEN** a Triage start fails before attachment
+- **THEN** no session or pending flag survives and the diagnostic is visible without a synthetic worker run
 
 #### Scenario: Next pass retries a triage card that has an error
 
-- **WHEN** a later claim pass runs for a triage card that has `triageAgentError` and no session, no pending flag, and no marker, and the cap allows a slot
-- **THEN** the card is selected again
+- **WHEN** an ordinary failed start remains eligible under the existing dispatcher policy
+- **THEN** a later pass may claim it without treating a settled obstacle as a failed start
 
 ### Requirement: Create into triage wakes claim
 
@@ -520,17 +532,17 @@ Triage phase 1, under the catalog mutex, MUST set `triageAgentPending: true` on 
 
 ### Requirement: Joined parent uses the assembler prompt
 
-When `buildSessionStartPrompt` runs for a card whose `triageDecomposedChildIds` is set, the prompt MUST include a section that contains `Assembler`, `kanban_show`, each child id, `workReport`, `completionSummary`, and `kanban_complete`. Cards that omit `triageDecomposedChildIds` MUST NOT include that Assembler section.
+Worker instructions MUST obtain direct children from current `parentIds`, not a historical list. For a marked parent with live children include `Assembler`, `kanban_show`, each current child ID, `workReport`, `completionSummary` and `kanban_complete`. Unmarked consumers MUST receive the current child-result instructions without acquiring an Assembler role solely from their title. A former parent without current children MUST NOT receive stale assembly instructions.
 
 #### Scenario: Assembler prompt names each child
 
-- **WHEN** a ready parent with `triageDecomposedChildIds: ['c1','c2','c3']` is claimed
-- **THEN** the session prompt contains `Assembler`, `kanban_show`, `c1`, `c2`, `c3`, and `kanban_complete`
+- **WHEN** a former child was unlinked and a different producer is now attached
+- **THEN** the prompt requests the current producer's results, not those of the unlinked card
 
 #### Scenario: Ordinary ready card has no assembler section
 
-- **WHEN** `buildSessionStartPrompt` runs for a ready card that omits `triageDecomposedChildIds`
-- **THEN** the prompt does not contain a line `Assembler:`
+- **WHEN** the dispatcher starts an unmarked card
+- **THEN** its prompt omits the Assembler section
 
 ### Requirement: Orphan running cards return to ready
 
@@ -562,33 +574,34 @@ Every claim pass MUST reclaim no-session orphans before `prepareNextClaim`, exce
 
 ### Requirement: Unified dispatch failure counter
 
-Start failure, a `running` `turn-failed` after `nudgeMaxAttempts` is exhausted, a `triage` `turn-failed`, and orphan reclaim MUST share `dispatchFailureCount` and `dispatchFailureLimit`. Empty-reply blocks MUST NOT increment the count. Triage `turn-finished` MUST NOT increment the count.
+Start failures, orphan reclamation, Triage turn failures and Running turn failures after applicable recovery nudges MUST share the configured `dispatchFailureLimit` and `dispatchFailureCount`. Unset limits leave the counter omitted. A configured counter increments once per actual failure, not on replay, empty replies, Triage `turn-finished`, or lock waits. Successful attachment preserves it and an unblock to Ready clears it.
 
-When `dispatchFailureLimit` is unset, those paths MUST leave `dispatchFailureCount` omitted. A start failure and an orphan reclaim then leave the card `ready`. A `running` `turn-failed` then still applies `blockCard`. A `triage` `turn-failed` then stays in `triage`.
+At the configured threshold park via `blockCard`. Before that threshold ordinary failed claims return to Ready or Triage without a session. With the limit unset, ordinary start failure and orphan reclaim return to Ready, ordinary Triage failure stays in Triage and an unhandled Running turn failure blocks. Confirmed quota or infrastructure unavailability MUST instead suspend affected work in Blocked pending new evidence, independently of counter configuration. Machine parks use `capability` with the actual diagnostic. The orphan reasons remain `Running card has no session` and `Host session is gone`.
 
-A later successful dispatcher attach MUST keep `dispatchFailureCount`. Unblock that returns a card to `ready` MUST still omit it.
+#### Scenario: Quota response
 
-When the limit is set, the service MUST increment `dispatchFailureCount` by one. If the new count is below the limit, a `running` card stays `ready` with the session omitted and a `triage` card stays in `triage` with the session omitted. If the new count is greater than or equal to the limit, the service MUST `blockCard` with `blockType: 'needs_input'` and the failure reason, and MUST NOT claim that card in the same pass. Orphan reasons MUST be `Running card has no session` when the session id was omitted and `Host session is gone` when status was 404. Start-failure and turn-failure reasons stay the texts those paths already use. Unblock that returns a card to `ready` MUST still omit `dispatchFailureCount`.
+- **WHEN** a host start or turn explicitly reports quota exhaustion
+- **THEN** the worker slot is released and subsequent claim passes do not keep sending prompts or ask for human input
 
 #### Scenario: Turn failures share the limit and end blocked
 
-- **WHEN** `dispatchFailureLimit` is 2, session control is absent so no nudge is sent, and a `running` card receives two `turn-failed` events with `error: { type: 'ProviderError', message: 'rate limited' }` on successive attempts with no unblock between them
-- **THEN** the card is `blocked` with `blockType: 'needs_input'` and `blockReason: 'Agent turn failed: ProviderError: rate limited'`
+- **WHEN** ordinary failed turns reach the configured threshold across attempts
+- **THEN** the card parks with the latest failure diagnostic and no new session
 
 #### Scenario: Under the limit a turn failure returns to ready
 
-- **WHEN** `dispatchFailureLimit` is 2, session control is absent, the card has no `dispatchFailureCount`, and one `turn-failed` arrives
-- **THEN** the card is `ready`, `dispatchFailureCount` is 1, and `assigneeSessionId` is omitted
-
-#### Scenario: Unset limit does not write a count on reclaim
-
-- **WHEN** `dispatchFailureLimit` is unset and a `running` card with no session is reclaimed
-- **THEN** the card is `ready` and `dispatchFailureCount` is omitted
+- **WHEN** an ordinary failed turn counts below the configured threshold and no other gate applies
+- **THEN** the worker returns to Ready with the incremented count
 
 #### Scenario: Reclaim at the limit blocks instead of starting
 
-- **WHEN** `dispatchFailureLimit` is 1 and a `running` card with no session is reclaimed
-- **THEN** the card is `blocked` with `blockReason: 'Running card has no session'` and no session is started for it
+- **WHEN** a missing worker session reaches the configured failure threshold
+- **THEN** the card parks with `Running card has no session` instead of dispatching again
+
+#### Scenario: Unset limit does not write a count on reclaim
+
+- **WHEN** the host confirms a Running session is gone and no failure limit is configured
+- **THEN** ordinary reclaim restores Ready without manufacturing a count
 
 ### Requirement: Review and judge claims follow triage
 
