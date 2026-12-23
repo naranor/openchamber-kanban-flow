@@ -618,6 +618,73 @@ describe('POST /session-events awaiting input', () => {
     });
   }
 
+  test('page question stores the host title and omits it without content', async () => {
+    const withTitle = harness();
+    seed(withTitle, { slug: 'default', board: tightBoard(running('c', 's1')) });
+    await post(
+      withTitle,
+      eventOf('question-asked', 's1', {
+        content: {
+          type: 'question-asked',
+          sessionTitle: null,
+          ask: { kind: 'page', id: 'page-1', title: 'Page' },
+        },
+      }),
+    );
+    const askedEvent = entryOf(withTitle).events.find(
+      (event) => event.kind === 'card.awaiting_input',
+    );
+    expect(askedEvent).toMatchObject({ awaitingInput: 'question', questionText: 'Page' });
+    expect(cardOf(withTitle, 'c')?.blockReason).toBeUndefined();
+
+    const bare = harness();
+    seed(bare, { slug: 'default', board: tightBoard(running('c', 's1')) });
+    await post(bare, asked('question-asked'));
+    const bareEvent = entryOf(bare).events.find((event) => event.kind === 'card.awaiting_input');
+    expect(bareEvent).toMatchObject({ awaitingInput: 'question' });
+    expect(bareEvent !== undefined && 'questionText' in bareEvent).toBe(false);
+  });
+
+  test('permission event stores no question text', async () => {
+    const h = harness();
+    seed(h, { slug: 'default', board: tightBoard(running('c', 's1')) });
+    await post(h, asked('permission-asked'));
+    const askedEvent = entryOf(h).events.find((event) => event.kind === 'card.awaiting_input');
+    expect(askedEvent).toMatchObject({ awaitingInput: 'permission' });
+    expect(askedEvent !== undefined && 'questionText' in askedEvent).toBe(false);
+  });
+
+  test('failed auto-answer still stores the page title', async () => {
+    const h = harness();
+    seed(h, {
+      slug: 'default',
+      board: {
+        ...tightBoard(running('c', 's1')),
+        agentAskPolicy: 'auto-answer',
+        agentPermissionDecision: 'allow',
+        agentQuestionMessage: 'No',
+      },
+    });
+    await post(
+      h,
+      eventOf('question-asked', 's1', {
+        content: {
+          type: 'question-asked',
+          sessionTitle: null,
+          ask: { kind: 'page', id: 'page-1', title: 'Page' },
+        },
+      }),
+    );
+    const card = cardOf(h, 'c');
+    expect(card?.columnId).toBe('blocked');
+    expect(card?.awaitingInput).toBe('question');
+    expect(
+      card?.comments?.some((comment) => comment.text === 'Auto-answer cannot answer this question'),
+    ).toBe(true);
+    const askedEvent = entryOf(h).events.find((event) => event.kind === 'card.awaiting_input');
+    expect(askedEvent).toMatchObject({ questionText: 'Page' });
+  });
+
   test('ask frees the slot and a waiting ready card starts', async () => {
     const h = harness();
     seed(h, { slug: 'default', board: tightBoard(running('c', 's1'), waiting()) });

@@ -8,6 +8,7 @@ import {
   type TaskCard,
   unblockCard,
 } from '../src/domain/index.ts';
+import { deserializeEventLog, serializeEventLog } from '../src/store/index.ts';
 import { boardOf, NOW_ISO, seedCard } from './support/host.ts';
 
 const T1 = '2026-12-15T00:00:00.000Z';
@@ -89,6 +90,51 @@ describe('blockAwaitingInput', () => {
       'card.awaiting_input',
       'card.moved',
     ]);
+  });
+
+  test('question text stays on the event and off the card', () => {
+    const result = applyBoardCommand(
+      boardOf(runningCard()),
+      {
+        type: 'blockAwaitingInput',
+        input: { id: 'c', kind: 'question', nowIso: T1, questionText: 'Need a port map' },
+      },
+      0,
+    );
+    const card = result.board.tasks[0];
+    expect(card?.blockReason).toBeUndefined();
+    expect(card?.awaitingInput).toBe('question');
+    const asked = result.events.find((event) => event.kind === 'card.awaiting_input');
+    expect(asked).toEqual({
+      kind: 'card.awaiting_input',
+      cardId: 'c',
+      awaitingInput: 'question',
+      timestamp: T1,
+      questionText: 'Need a port map',
+      seq: 2,
+    });
+  });
+
+  test('question text on permission is refused', () => {
+    expect(() =>
+      blockAwaitingInput(boardOf(runningCard()), {
+        id: 'c',
+        kind: 'permission',
+        nowIso: T1,
+        questionText: 'Need a port map',
+      }),
+    ).toThrow('Question text is only allowed for question');
+  });
+
+  test('blank question text is refused', () => {
+    expect(() =>
+      blockAwaitingInput(boardOf(runningCard()), {
+        id: 'c',
+        kind: 'question',
+        nowIso: T1,
+        questionText: '  ',
+      }),
+    ).toThrow('Question text is required');
   });
 });
 
@@ -181,5 +227,54 @@ describe('leaving blocked clears the marker', () => {
     const card = firstCard(completeCard(awaiting(), { id: 'c', summary: 'done', nowIso: T2 }));
     expect(card.columnId).toBe('done');
     expect(card.awaitingInput).toBeUndefined();
+  });
+});
+
+describe('awaiting input question text log', () => {
+  test('awaiting input question text round-trips and blank text is skipped', () => {
+    const kept = deserializeEventLog({
+      events: [
+        {
+          kind: 'card.awaiting_input',
+          cardId: 'c',
+          awaitingInput: 'question',
+          timestamp: T1,
+          questionText: 'Need a port map',
+          seq: 1,
+        },
+      ],
+    });
+    expect(kept[0]).toMatchObject({ questionText: 'Need a port map' });
+    const skipped = deserializeEventLog({
+      events: [
+        {
+          kind: 'card.awaiting_input',
+          cardId: 'c',
+          awaitingInput: 'permission',
+          timestamp: T1,
+          questionText: 'Need a port map',
+          seq: 1,
+        },
+        {
+          kind: 'card.awaiting_input',
+          cardId: 'c',
+          awaitingInput: 'question',
+          timestamp: T1,
+          questionText: '  ',
+          seq: 2,
+        },
+        {
+          kind: 'card.moved',
+          cardId: 'c',
+          fromColumnId: 'running',
+          toColumnId: 'blocked',
+          timestamp: T1,
+          seq: 3,
+        },
+      ],
+    });
+    expect(skipped.map((event) => event.kind)).toEqual(['card.moved']);
+    const encoded = serializeEventLog(kept);
+    expect(deserializeEventLog(encoded)).toEqual(kept);
   });
 });

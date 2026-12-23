@@ -2132,6 +2132,12 @@ function blockAwaitingInput(board, input) {
   if (card.assigneeSessionId === undefined || card.assigneeSessionId.trim() === "") {
     throw new Error("Card has no session to await input");
   }
+  if (input.questionText !== undefined && input.kind !== "question") {
+    throw new Error("Question text is only allowed for question");
+  }
+  if (input.questionText !== undefined && (typeof input.questionText !== "string" || input.questionText.trim() === "")) {
+    throw new Error("Question text is required");
+  }
   const openIndex = findOpenRunAttemptIndex(card);
   const working = openIndex === undefined ? card : closeOpenRunAttemptAt(card, openIndex, input.nowIso, "blocked", `${AWAITING_INPUT_SUMMARY_PREFIX}${input.kind}`);
   const moved = moveCardInternal({
@@ -5423,7 +5429,8 @@ function applyBoardCommandBody(board, command, priorEventCount = 0, priorEvents)
           kind: "card.awaiting_input",
           cardId: command.input.id,
           awaitingInput: command.input.kind,
-          timestamp
+          timestamp,
+          ...command.input.questionText === undefined ? {} : { questionText: command.input.questionText }
         },
         {
           kind: "card.moved",
@@ -7343,11 +7350,21 @@ function parseBoardEventDraft(raw, recordError, fieldError, treatUndefinedAsAbse
       if (typeof kind !== "string" || !AWAITING_INPUT_KINDS.includes(kind)) {
         throw new Error(fieldError);
       }
-      return {
+      const parsed = {
         kind: "card.awaiting_input",
         cardId: requireNonBlankString(raw.cardId, fieldError),
         awaitingInput: kind,
         timestamp: requireNonBlankString(raw.timestamp, fieldError)
+      };
+      if (!hasOptional("questionText")) {
+        return parsed;
+      }
+      if (kind !== "question") {
+        throw new Error(fieldError);
+      }
+      return {
+        ...parsed,
+        questionText: requireNonBlankString(raw.questionText, fieldError)
       };
     }
     case "card.session_resumed":
@@ -7766,7 +7783,8 @@ function eventToJson(event) {
         cardId: event.cardId,
         awaitingInput: event.awaitingInput,
         timestamp: event.timestamp,
-        seq: event.seq
+        seq: event.seq,
+        ...event.questionText === undefined ? {} : { questionText: event.questionText }
       };
     case "card.session_resumed":
       return {
@@ -9012,9 +9030,13 @@ function donePrompt(board, cardId, summary, dataDir) {
   return bounded(lines.join(`
 `));
 }
-function blockedPrompt(cardId, reason) {
-  return bounded(`Kanban card ${cardId} is blocked.
-Reason: ${reason}`);
+function blockedPrompt(cardId, reason, questionText) {
+  const lines = [`Kanban card ${cardId} is blocked.`, `Reason: ${reason}`];
+  if (questionText !== undefined) {
+    lines.push(`Question: ${questionText}`);
+  }
+  return bounded(lines.join(`
+`));
 }
 function occurrenceAlreadyDelivered(events, claimed, extra, occurrence) {
   for (const event of events) {
@@ -9101,7 +9123,8 @@ function planBoard(board, events, dataDir) {
         continue;
       }
       const reason = event.kind === "card.blocked" ? event.reason : `awaiting input (${event.awaitingInput})`;
-      const prompt = blockedPrompt(event.cardId, reason);
+      const questionText = event.kind === "card.awaiting_input" ? event.questionText : undefined;
+      const prompt = blockedPrompt(event.cardId, reason, questionText);
       if (prompt === undefined) {
         continue;
       }
@@ -9205,6 +9228,50 @@ function sessionEventScope(type) {
 function isRecord4(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+function keptAskPiece(value) {
+  if (typeof value !== "string" || value.trim() === "")
+    return;
+  return value;
+}
+function questionTextFromAsk(content) {
+  if (!isRecord4(content) || content.type !== "question-asked" || !isRecord4(content.ask)) {
+    return;
+  }
+  const ask = content.ask;
+  if (ask.kind === "page") {
+    return keptAskPiece(ask.title);
+  }
+  if (ask.kind !== "form" || !Array.isArray(ask.fields)) {
+    return;
+  }
+  const pieces = [];
+  const title = keptAskPiece(ask.title);
+  if (title !== undefined)
+    pieces.push(title);
+  for (const field of ask.fields) {
+    if (!isRecord4(field))
+      continue;
+    const fieldTitle = keptAskPiece(field.title);
+    if (fieldTitle !== undefined)
+      pieces.push(fieldTitle);
+    const description = keptAskPiece(field.description);
+    if (description !== undefined)
+      pieces.push(description);
+    if (!Array.isArray(field.options))
+      continue;
+    for (const option of field.options) {
+      if (!isRecord4(option))
+        continue;
+      const label = keptAskPiece(option.label);
+      if (label !== undefined)
+        pieces.push(label);
+    }
+  }
+  if (pieces.length === 0)
+    return;
+  return pieces.join(`
+`);
+}
 function failedReason(content) {
   if (!isRecord4(content) || !isRecord4(content.error))
     return TURN_FAILED_REASON;
@@ -9226,7 +9293,14 @@ function planSessionEvent(event, _board, card) {
   }
   const awaitingInput = AWAITING_INPUT_BY_EVENT[event.event.type];
   if (awaitingInput !== undefined) {
-    return { kind: "await-input", awaitingInput };
+    if (event.event.type !== "question-asked") {
+      return { kind: "await-input", awaitingInput };
+    }
+    const questionText = questionTextFromAsk(content);
+    if (questionText === undefined) {
+      return { kind: "await-input", awaitingInput };
+    }
+    return { kind: "await-input", awaitingInput, questionText };
   }
   if (event.event.type === "turn-failed") {
     return { kind: "block", reason: failedReason(content) };
@@ -9246,7 +9320,12 @@ function commandForPlan(plan, cardId, nowIso) {
   if (plan.kind === "await-input") {
     return {
       type: "blockAwaitingInput",
-      input: { id: cardId, kind: plan.awaitingInput, nowIso }
+      input: {
+        id: cardId,
+        kind: plan.awaitingInput,
+        nowIso,
+        ...plan.questionText === undefined ? {} : { questionText: plan.questionText }
+      }
     };
   }
   if (plan.kind === "review") {
