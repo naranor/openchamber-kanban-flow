@@ -1,11 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { GuestProjectsSnapshot, JsonValue } from '@openchamber/sdk';
-import {
-  type BoardState,
-  clearCardAssignee,
-  setCardAssignee,
-  asEventDrafts,
-} from '../src/domain/index.ts';
+import { applyBoardCommand, type BoardState, asEventDrafts } from '../src/domain/index.ts';
 import {
   BOARD_STORAGE_KEY,
   deserializeBoardState,
@@ -44,11 +39,10 @@ describe('card assignee commands', () => {
     const setsBefore = fake.setCalls;
 
     const assigned = await spy.handlers().onSetCardAssignee('a', 'p1');
-    const expectedAssigned = setCardAssignee(initial, {
-      id: 'a',
-      projectId: 'p1',
-      nowIso: ASSIGN_ISO,
-    });
+    const expectedAssigned = applyBoardCommand(initial, {
+      type: 'setCardAssignee',
+      input: { id: 'a', projectId: 'p1', nowIso: ASSIGN_ISO },
+    }).board;
     expect(assigned).toEqual(expectedAssigned);
     expect(fake.setCalls).toBe(setsBefore);
     expect(asEventDrafts(eventsOf(fake))).toEqual([
@@ -60,10 +54,10 @@ describe('card assignee commands', () => {
     });
 
     const cleared = await spy.handlers().onClearCardAssignee('a');
-    const expectedCleared = clearCardAssignee(expectedAssigned, {
-      id: 'a',
-      nowIso: ASSIGN_ISO,
-    });
+    const expectedCleared = applyBoardCommand(expectedAssigned, {
+      type: 'clearCardAssignee',
+      input: { id: 'a', nowIso: ASSIGN_ISO },
+    }).board;
     expect(cleared).toEqual(expectedCleared);
     expect('assigneeProjectId' in (cleared.tasks[0] ?? {})).toBe(false);
     expect(fake.setCalls).toBe(setsBefore);

@@ -28,6 +28,7 @@ import {
   type SetUserLabelCommandInput,
   setBoardFilters,
   setCardAssignee,
+  settleReadyPlacement,
   setUserLabel,
   type TaskCard,
   type UnlinkCardParentInput,
@@ -151,7 +152,10 @@ describe('applyBoardCommand emission across all 10 commands', () => {
       input: { id: 'c1', title: '  Alpha  ', columnId: 'todo', nowIso: ' T ' },
     });
     expect(created.board).toEqual(
-      createCard(empty, { id: 'c1', title: '  Alpha  ', columnId: 'todo', nowIso: ' T ' }),
+      settleReadyPlacement(
+        createCard(empty, { id: 'c1', title: '  Alpha  ', columnId: 'todo', nowIso: ' T ' }),
+        ' T ',
+      ),
     );
     expect(asEventDrafts(created.events)).toEqual([
       { kind: 'card.created', cardId: 'c1', columnId: 'todo', timestamp: ' T ' },
@@ -263,7 +267,7 @@ describe('applyBoardCommand emission across all 10 commands', () => {
     expect(closedMove.events.some((event) => 'cardId' in event && event.cardId === 'ch2')).toBe(
       false,
     );
-    expect(closedMove.board.tasks.find((task) => task.id === 'ch2')?.columnId).toBe('todo');
+    expect(closedMove.board.tasks.find((task) => task.id === 'ch2')?.columnId).toBe('ready');
 
     const closedFromReady = applyBoardCommand(mvBoard, {
       type: 'completeCard',
@@ -292,7 +296,7 @@ describe('applyBoardCommand emission across all 10 commands', () => {
       },
     ]);
     expect(closedFromReady.board.tasks.find((task) => task.id === 'chReady')?.columnId).toBe(
-      'todo',
+      'ready',
     );
 
     const doneToArchived = applyBoardCommand(mvBoard, {

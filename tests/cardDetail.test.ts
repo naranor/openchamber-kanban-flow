@@ -278,7 +278,7 @@ describe('detail panel save and cancel', () => {
     expect(panelButtons(root)).toEqual(['Edit', 'Close']);
     expect(panelText(root, '.card-detail-title')).toBe('New title');
     expect(panelText(root, '.card-detail-description em')).toBe('new');
-    expect(cardIds(root, 'todo')).toEqual(['b', 'a']);
+    expect(cardIds(root, 'ready')).toEqual(['b', 'a']);
     expect(fake.serviceBoard()?.tasks.find((task) => task.id === 'b')?.priority).toBe(1);
   });
 
@@ -520,7 +520,7 @@ describe('detail panel and the create form', () => {
     expect(panelButtons(root)).toEqual(['Save', 'Cancel']);
     expect(panelField(root, 'Title').value).toBe('kept draft');
     expect(headings(root)[3]).toBe('Running 0');
-    expect(headings(root)[2]).toBe('Ready 1');
+    expect(headings(root)[2]).toBe('Ready 2');
   });
 
   test('an edit result keeps the create form with its draft', async () => {

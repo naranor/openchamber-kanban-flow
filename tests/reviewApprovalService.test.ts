@@ -113,7 +113,7 @@ describe('review approval service wire', () => {
     await app.flushDispatcherPasses();
     expect(result.status).toBe(200);
     expect(cardOf(result.body, 'a')).toMatchObject({
-      columnId: 'todo',
+      columnId: 'ready',
       reviewSummary: 'tests missing',
     });
     expect(emits).toHaveLength(1);

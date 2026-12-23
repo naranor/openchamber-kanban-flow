@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { type BoardState, updateCard } from '../src/domain/index.ts';
+import { applyBoardCommand, type BoardState } from '../src/domain/index.ts';
 import { BOARD_STORAGE_KEY, serializeBoardState } from '../src/store/index.ts';
 import { createBoardReady } from '../src/ui/boardReady.ts';
 import { applyBodies, boardOf, eventsOf, fakeHost, rendererSpy, seedCard } from './support/host.ts';
@@ -24,13 +24,16 @@ describe('edit commands', () => {
       description: 'D',
       priorityText: '1',
     });
-    const expected = updateCard(initial, {
-      id: 'a',
-      title: 'Renamed',
-      description: 'D',
-      priorityText: '1',
-      nowIso: EDIT_ISO,
-    });
+    const expected = applyBoardCommand(initial, {
+      type: 'updateCard',
+      input: {
+        id: 'a',
+        title: 'Renamed',
+        description: 'D',
+        priorityText: '1',
+        nowIso: EDIT_ISO,
+      },
+    }).board;
     expect(next).toEqual(expected);
     expect(fake.setCalls).toBe(0);
     expect(eventsOf(fake)[0]).toMatchObject({

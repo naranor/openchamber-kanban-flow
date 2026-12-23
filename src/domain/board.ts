@@ -1379,6 +1379,31 @@ function unfinishedDirectChildren(board: BoardState, cardId: string): TaskCard[]
   return childCardsOf(board, cardId).filter((child) => !isClosedColumn(child.columnId));
 }
 
+// Ready holds a card only with closed direct children and no resource wait.
+export function settleReadyPlacement(board: BoardState, nowIso: string): BoardState {
+  let changed = false;
+  const tasks = board.tasks.map((card) => {
+    if (card.columnId !== 'ready' && card.columnId !== 'todo') {
+      return card;
+    }
+    const meetsReady =
+      unfinishedDirectChildren(board, card.id).length === 0 && card.resourceWait === undefined;
+    if (card.columnId === 'ready' && !meetsReady) {
+      changed = true;
+      return { ...card, columnId: 'todo' as const, updatedAtIso: nowIso };
+    }
+    if (card.columnId === 'todo' && meetsReady) {
+      changed = true;
+      return { ...card, columnId: 'ready' as const, updatedAtIso: nowIso };
+    }
+    return card;
+  });
+  if (!changed) {
+    return board;
+  }
+  return { ...board, columns: BOARD_COLUMNS, tasks };
+}
+
 function cardHasActiveError(card: TaskCard): boolean {
   return (
     card.columnId === 'blocked' && (card.blockType !== undefined || card.blockReason !== undefined)
@@ -1470,16 +1495,13 @@ export function leaveTriageToTodo(board: BoardState, input: LeaveTriageToTodoInp
   if (card.columnId !== 'triage') {
     throw new Error(`Card is not in triage: ${input.id}`);
   }
-  if (card.triageSpecified !== true) {
-    throw new Error('Card requires triage');
-  }
   const moved = moveCardInternal(
     board,
     { id: input.id, columnId: 'todo', nowIso: input.nowIso },
     false,
     { enforcePlacement: false },
   );
-  return {
+  const cleared = {
     ...moved,
     columns: BOARD_COLUMNS,
     tasks: moved.tasks.map((task) =>
@@ -1488,6 +1510,7 @@ export function leaveTriageToTodo(board: BoardState, input: LeaveTriageToTodoInp
         : task,
     ),
   };
+  return settleReadyPlacement(cleared, input.nowIso);
 }
 
 function withoutReviewAgent(
@@ -2055,12 +2078,7 @@ export function unblockCard(board: BoardState, input: UnblockCardInput): BoardSt
   if (input.nowIso.trim() === '') {
     throw new Error('Timestamp is required');
   }
-  let destination: ColumnId = card.blockedFromReview === true ? 'review' : 'ready';
-  if (card.triageSpecified !== true) {
-    destination = 'triage';
-  } else if (destination === 'ready' && unfinishedDirectChildren(board, card.id).length > 0) {
-    destination = 'todo';
-  }
+  const destination: ColumnId = 'triage';
   const moved = moveCardInternal(
     board,
     { id: input.id, columnId: destination, nowIso: input.nowIso },

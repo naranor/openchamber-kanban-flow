@@ -813,7 +813,7 @@ describe('waiting-input targets and resume', () => {
           roomyBoard(
             running('a', 's1'),
             running('g', 'sg', { goal: true }),
-            seedCard('t', 'todo', 't', undefined, 'proj', undefined, 's2'),
+            seedCard('t', 'done', 't', undefined, 'proj', undefined, 's2'),
           ),
         ),
       },

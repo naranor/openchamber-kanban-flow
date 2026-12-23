@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { addComment, type BoardState, setUserLabel, asEventDrafts } from '../src/domain/index.ts';
+import { applyBoardCommand, type BoardState, asEventDrafts } from '../src/domain/index.ts';
 import { BOARD_STORAGE_KEY, serializeBoardState } from '../src/store/index.ts';
 import { createBoardReady } from '../src/ui/boardReady.ts';
 import {
@@ -28,7 +28,10 @@ describe('comment and label commands', () => {
     const initial = boardWithLabel('Ann', seedCard('a', 'todo'));
     const { fake, spy } = await mount(initial);
     const next = await spy.handlers().onAddComment('a', 'Hi');
-    const expected = addComment(initial, { id: 'a', text: 'Hi', nowIso: COMMENT_ISO });
+    const expected = applyBoardCommand(initial, {
+      type: 'addComment',
+      input: { id: 'a', text: 'Hi', nowIso: COMMENT_ISO },
+    }).board;
     expect(next).toEqual(expected);
     expect(fake.setCalls).toBe(0);
     expect(asEventDrafts(eventsOf(fake))).toEqual([
@@ -44,7 +47,10 @@ describe('comment and label commands', () => {
     const initial = boardOf(seedCard('a', 'todo'));
     const { fake, spy } = await mount(initial);
     const next = await spy.handlers().onSetUserLabel('  Ann  ');
-    const expected = setUserLabel(initial, { label: '  Ann  ' });
+    const expected = applyBoardCommand(initial, {
+      type: 'setUserLabel',
+      input: { label: '  Ann  ', nowIso: COMMENT_ISO },
+    }).board;
     expect(next).toEqual(expected);
     expect(next.userLabel).toBe('Ann');
     expect(fake.setCalls).toBe(0);

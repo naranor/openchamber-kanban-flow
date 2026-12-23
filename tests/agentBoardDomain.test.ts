@@ -62,7 +62,7 @@ describe('agent board domain', () => {
     });
     expect(result.board.tasks[1]).toMatchObject({
       id: 'child',
-      columnId: 'todo',
+      columnId: 'ready',
     });
     expect(asEventDrafts(result.events)).toEqual([
       { kind: 'card.completed', cardId: 'parent', summary: '  Done verbatim  ', timestamp: NOW },
