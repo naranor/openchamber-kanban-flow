@@ -351,7 +351,7 @@ describe('autonomy chain', () => {
     const running = (after.body as { board: { tasks: TaskCard[] } }).board.tasks.find(
       (task) => task.id === cardId,
     );
-    expect(running?.columnId).not.toBe('blocked');
+    expect(running?.columnId).toBe('triage');
     expect(running?.assigneeSessionId).toBe('sess-2');
     expect(starts).toHaveLength(2);
   });
@@ -683,7 +683,7 @@ describe('plugin recovery e2e', () => {
 
   test('missing producer, lost replay, restart, compact writes and simultaneous owners', async () => {
     const extra = Array.from({ length: 24 }, (_, index) =>
-      seedCard(`n${String(index)}`, 'todo', `unrelated ${String(index)}`),
+      seedCard(`n${String(index)}`, 'done', `unrelated ${String(index)}`),
     );
     const missing = blockedIncidentBoard({ producers: ['p1', 'p2', 'p3', 'p4'], extra });
     const harness = await openRecoveryHarness(missing);

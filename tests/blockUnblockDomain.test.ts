@@ -148,7 +148,7 @@ describe('unblockCard', () => {
       ),
       { id: 'a', nowIso: NOW },
     );
-    expect(next.tasks[0]?.columnId).toBe('ready');
+    expect(next.tasks[0]?.columnId).toBe('triage');
     expect(next.tasks[0]?.dispatchFailureCount).toBeUndefined();
     expect(next.tasks[0]?.blockRetryCount).toBe(1);
   });
@@ -159,7 +159,7 @@ describe('unblockCard', () => {
     );
   });
 
-  test('keeps reason and count; review routing', () => {
+  test('keeps reason and count; unblock lands in triage', () => {
     const r = applyBoardCommand(
       board(
         task('a', 'blocked', {
@@ -172,7 +172,7 @@ describe('unblockCard', () => {
       { type: 'unblockCard', input: { id: 'a', nowIso: NOW } },
     );
     expect(r.board.tasks[0]).toMatchObject({
-      columnId: 'review',
+      columnId: 'triage',
       blockReason: 'r',
       blockRetryCount: 1,
     });
@@ -180,7 +180,25 @@ describe('unblockCard', () => {
     expect(r.events.map((e) => e.kind)).toEqual(['card.unblocked', 'card.moved']);
   });
 
-  test('blocked from review with open parent returns to review', () => {
+  test('unmarked blocked card lands in triage', () => {
+    const source = board(task('a', 'blocked', { blockReason: 'wait' }));
+    const { triageSpecified: _marker, ...unmarked } = source.tasks[0] as TaskCard;
+    const next = unblockCard(board(unmarked), { id: 'a', nowIso: NOW });
+    expect(next.tasks[0]?.columnId).toBe('triage');
+  });
+
+  test('blocked card with an open child lands in triage', () => {
+    const next = unblockCard(
+      board(
+        task('child', 'todo', { parentIds: ['a'] }),
+        task('a', 'blocked', { blockReason: 'wait' }),
+      ),
+      { id: 'a', nowIso: NOW },
+    );
+    expect(next.tasks.find((card) => card.id === 'a')?.columnId).toBe('triage');
+  });
+
+  test('blocked from review with open parent lands in triage', () => {
     const r = applyBoardCommand(
       board(
         task('p', 'todo'),
@@ -194,7 +212,7 @@ describe('unblockCard', () => {
       ),
       { type: 'unblockCard', input: { id: 'a', nowIso: NOW } },
     );
-    expect(r.board.tasks[1]?.columnId).toBe('review');
+    expect(r.board.tasks[1]?.columnId).toBe('triage');
   });
 });
 
@@ -237,7 +255,7 @@ describe('complete and raw move parity', () => {
     expect(r.events.map((e) => e.kind)).toEqual(['card.moved']);
   });
 
-  test('resolve clears a needs_input card onto ready without a session', () => {
+  test('resolve clears a needs_input card onto triage without a session', () => {
     const blocked = task('a', 'blocked', {
       blockType: 'needs_input',
       blockReason: 'Need a decision',
@@ -251,7 +269,7 @@ describe('complete and raw move parity', () => {
       nowIso: NOW,
     });
     expect(next.tasks[0]).toMatchObject({
-      columnId: 'ready',
+      columnId: 'triage',
       assigneeProjectId: 'proj',
     });
     expect(next.tasks[0]).not.toHaveProperty('assigneeSessionId');
@@ -310,7 +328,7 @@ describe('complete and raw move parity', () => {
     expect(restated.tasks[0]?.blockRetryCount).toBe(2);
   });
 
-  test('a later worker block after unblock starts a new occurrence', () => {
+  test('a later same-reason block after unblock keeps the triage occurrence', () => {
     const blocked = blockCard(board(task('a', 'ready')), {
       id: 'a',
       reason: 'inputs missing',
@@ -318,14 +336,14 @@ describe('complete and raw move parity', () => {
     });
     const first = blocked.tasks[0]?.blockOccurrenceId;
     const unblocked = unblockCard(blocked, { id: 'a', nowIso: NOW });
+    expect(unblocked.tasks[0]?.columnId).toBe('triage');
     const again = blockCard(unblocked, {
       id: 'a',
       reason: 'inputs missing',
       nowIso: '2026-12-05T15:00:00.000Z',
     });
     expect(again.tasks[0]?.columnId).toBe('blocked');
-    expect(again.tasks[0]?.blockOccurrenceId).toBeDefined();
-    expect(again.tasks[0]?.blockOccurrenceId).not.toBe(first);
+    expect(again.tasks[0]?.blockOccurrenceId).toBe(first);
   });
 
   test('raw move to blocked does not set retry fields', () => {

@@ -239,17 +239,6 @@ export function expandDecomposeTriageCard(
       input: { id: childId, childIds: directChildIds, nowIso },
     });
   }
-  for (let index = 0; index < createdChildIds.length; index += 1) {
-    const childId = createdChildIds[index];
-    const parentsAnotherChild = links.some((link) => link.parentChildIndex === index);
-    if (parentsAnotherChild || childId === undefined) {
-      continue;
-    }
-    commands.push({
-      type: 'moveCard',
-      input: { id: childId, columnId: 'ready', nowIso },
-    });
-  }
   commands.push({
     type: 'recordTriageSpecified',
     input: { id: cardId, nowIso },
@@ -349,9 +338,6 @@ export function expandRepairTriageCard(
       nowIso,
     },
   });
-  if (card.triageSpecified !== true) {
-    commands.push({ type: 'recordTriageSpecified', input: { id: cardId, nowIso } });
-  }
   commands.push({ type: 'leaveTriageToTodo', input: { id: cardId, nowIso } });
   const afterLeave = applyBoardCommandChain(board, commands, 0).board;
   return [...commands, ...promoteRepairedCardIfClear(afterLeave, cardId, nowIso)];

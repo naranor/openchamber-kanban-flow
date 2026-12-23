@@ -316,7 +316,7 @@ describe('kanban board service', () => {
     });
     expect(created.status).toBe(200);
     expect(created.body).toMatchObject({
-      board: { tasks: [{ id: 'created-1', title: 'A', columnId: 'todo', updatedAtIso: 'NOW' }] },
+      board: { tasks: [{ id: 'created-1', title: 'A', columnId: 'ready', updatedAtIso: 'NOW' }] },
       events: [{ kind: 'card.created', cardId: 'created-1', columnId: 'todo', timestamp: 'NOW' }],
     });
 
@@ -483,7 +483,7 @@ describe('kanban board service', () => {
     expect(left.status).toBe(200);
     expect(
       (left.body as { board: { tasks: Array<{ columnId: string }> } }).board.tasks[0]?.columnId,
-    ).toBe('todo');
+    ).toBe('ready');
 
     const notTriage = await app.handle({
       method: 'POST',

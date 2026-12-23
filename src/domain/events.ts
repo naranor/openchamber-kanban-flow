@@ -72,6 +72,7 @@ import {
   setMaxAttachmentBytes,
   setTriageDecomposedMarker,
   setUserLabel,
+  settleReadyPlacement,
   startCardSession,
   type TaskCard,
   type UnblockCardInput,
@@ -775,7 +776,15 @@ export function applyBoardCommand(
   if (nowIso === undefined) {
     return result;
   }
-  return { ...result, board: settleResourceLocks(result.board, nowIso) };
+  const locked = settleResourceLocks(result.board, nowIso);
+  // A no-op command must keep the stored board, including an idempotent create hit.
+  if (locked === board && result.events.length === 0) {
+    return result;
+  }
+  return {
+    ...result,
+    board: settleReadyPlacement(locked, nowIso),
+  };
 }
 
 function applyBoardCommandBody(

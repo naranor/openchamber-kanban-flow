@@ -70,7 +70,7 @@ describe('review verdict events', () => {
       toColumnId: 'done',
       seq: 2,
     });
-    expect(result.board.tasks.find((task) => task.id === 'c')?.columnId).toBe('todo');
+    expect(result.board.tasks.find((task) => task.id === 'c')?.columnId).toBe('ready');
     expect(eventsForCard(result.events, 'a').map((event) => event.kind)).toContain(
       'card.review_approved',
     );
