@@ -105,7 +105,7 @@ After a successful panel `applyAndSave` for `boardSlug`, the panel MUST set `cur
 
 ### Requirement: Live refresh preserves search draft and open overlays
 
-Slice 16 MUST NOT own or re-implement the `kanban-flow.board-changed` document reload path (owned by prior slices). After that existing reload succeeds, the guest MUST only resync session subscriptions and (on panel) recompute the badge. Filter/`searchDraft` preservation on that reload MUST follow `board-filters` (foreign board-changed requirement). Open overlays `detail`, `move`, `review`, `complete`, and `block` MUST follow existing `paint()` eligibility (kept when the card exists and column guards hold; dropped otherwise). While triage specify or decompose generate+apply is in flight for the open detail card (`holdsDrafts` includes triage busy per `triage-orchestration`), foreign `board-changed` reload MUST keep `section.card-detail` mounted for that `cardId` when the card still exists, preserving triage busy and in-section error or notice text until the flow settles or the user closes detail.
+Slice 16 MUST NOT own or re-implement the `kanban-flow.board-changed` document reload path (owned by prior slices). After that existing reload succeeds, the guest MUST only resync session subscriptions and (on panel) recompute the badge. Filter/`searchDraft` preservation on that reload MUST follow `board-filters` (foreign board-changed requirement). Open overlays `detail`, `move`, `review`, `complete`, and `block` MUST follow existing `paint()` eligibility (kept when the card exists and column guards hold; dropped otherwise). A foreign `board-changed` reload MUST keep `section.card-detail` mounted for the open `cardId` when the card still exists. Reload MUST NOT restore a triage busy lock and MUST NOT require Specify/Decompose to stay disabled for a guest generate. If the reloaded card is still in `triage` with `triageAgentPending` or `assigneeSessionId`, that card’s triage buttons MAY stay disabled; the rest of the surface MUST stay interactive.
 
 #### Scenario: Service reload keeps eligible detail open
 
@@ -124,12 +124,12 @@ Slice 16 MUST NOT own or re-implement the `kanban-flow.board-changed` document r
 
 #### Scenario: Triage busy holds detail across reload
 
-- **WHEN** detail is open on triage card `t` with «Specify» in flight and a foreign apply updates another card
-- **THEN** after reload `section.card-detail` for `t` remains open with triage buttons disabled and busy state preserved
+- **WHEN** detail is open on triage card `t` after «Specify» was accepted and a foreign apply updates another card
+- **THEN** after reload `section.card-detail` for `t` remains open if `t` still exists, triage buttons are not locked by guest generate busy, and Escape still closes detail
 
 ### Requirement: Dispatcher does not re-own live reload
 
-Dispatcher mutations MUST emit `kanban-flow.board-changed` through the existing single write helper path (one emit per write-helper call; a guest apply plus a later mutating pass MAY emit twice). This change MUST NOT introduce a second document-reload owner; panel/page continue to reload per living live-board rules. While `scheduleBusy` or `dispatcherSettingsBusy` is set, live reload MUST preserve those in-flight UI states like living `triageBusy`. Running cards started by the dispatcher MUST use the existing live session status projection.
+Dispatcher mutations MUST emit `kanban-flow.board-changed` through the existing single write helper path (one emit per write-helper call; a guest apply plus a later mutating pass MAY emit twice). This change MUST NOT introduce a second document-reload owner; panel/page continue to reload per living live-board rules. While `scheduleBusy` or `dispatcherSettingsBusy` is set, live reload MUST preserve those in-flight UI states. Running cards started by the dispatcher MUST use the existing live session status projection. Triage sessions started by `/v1/triage/run` MUST appear through the same document reload and MUST NOT introduce a generate-busy overlay.
 
 #### Scenario: Claim emit reloads open surfaces
 
