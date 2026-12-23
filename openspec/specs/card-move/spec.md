@@ -10,7 +10,7 @@ A person moves a card to another column by drag and drop or by buttons in the de
 
 Public `moveCard` MUST keep the checks named by this requirement's scenarios and MUST run the `column-placement` gate after the same-column check and before review-leave interception. `moveCardInternal` MUST NOT run that gate. A placement-allowed move MUST keep the scenario outcomes for runs, summaries, block memory, ordering, and confirmation columns.
 
-Unless a scenario states otherwise, every card it moves has `triageSpecified: true` and no direct children.
+Unless a scenario states otherwise, every card it moves has no direct children. `triageSpecified` MUST NOT change a placement-allowed move.
 
 #### Scenario: Move changes the column and the time
 
@@ -96,10 +96,10 @@ Unless a scenario states otherwise, every card it moves has `triageSpecified: tr
 
 #### Scenario: Moves to archived and open columns stay ungated
 
-- **WHEN** a specified leaf `c` has an open direct parent and `moveCard` targets `archived`, `ready`, `running`, `blocked`, or `triage`
+- **WHEN** a leaf `c` has an open direct parent and `moveCard` targets `archived`, `ready`, `running`, `blocked`, or `triage`
 - **THEN** every move succeeds
 - **WHEN** the same card has no `triageSpecified` and targets `ready`
-- **THEN** it throws `Card requires triage` and does not mutate
+- **THEN** the move succeeds and `columnId` is `ready`
 
 #### Scenario: Parent close join promotes decomposed parent only
 
@@ -548,7 +548,7 @@ Drag/drop and move-button applies MUST `POST /v1/apply` with required top-level 
 
 ### Requirement: Triage decompose moves parent to todo inside composite chain
 
-Mutating `decomposeTriageCard` kind `decompose` MUST leave the parent from `triage` to `todo` inside the same `applyBoardCommandChain` (via `leaveTriageToTodo`) before `recordTriageDecomposed`. `specifyTriageCard` and decompose `kind: 'specify'` MUST NOT move the parent out of `triage`. Idempotent re-decompose when `triageDecomposedChildIds` is already set MUST NOT move the parent and MUST NOT append move/triage events. After mutating decompose success the parent card `columnId` MUST be `todo`.
+Mutating `decomposeTriageCard` kind `decompose` MUST leave the parent from `triage` inside the same `applyBoardCommandChain` before `recordTriageDecomposed`. After that chain the parent and every created child MUST be in `ready` when that card has no unfinished direct child and no `resourceWait`, and MUST be in `todo` otherwise. `specifyTriageCard` and decompose `kind: 'specify'` MUST NOT move the parent out of `triage`. Idempotent re-decompose when `triageDecomposedChildIds` is already set MUST NOT move the parent and MUST NOT append move/triage events. After mutating decompose success the parent card `columnId` MUST be `todo` while it has unfinished direct children.
 
 #### Scenario: Specify chain stays in triage
 
