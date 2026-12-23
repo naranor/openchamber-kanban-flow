@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  addAgentComment,
   applyBoardCommand,
   blockCard,
   BLOCK_TYPE_CANNOT_RESOLVE,
@@ -7,6 +8,7 @@ import {
   type BoardState,
   DECISION_REQUIRED,
   moveCard,
+  requestTriage,
   resolveBlockedCard,
   type TaskCard,
   unblockCard,
@@ -272,6 +274,58 @@ describe('complete and raw move parity', () => {
         nowIso: NOW,
       }),
     ).toThrow(DECISION_REQUIRED);
+  });
+
+  test('comment does not change a block and triage restatement keeps the occurrence', () => {
+    const blocked = blockCard(board(task('a', 'ready')), {
+      id: 'a',
+      reason: 'inputs missing',
+      nowIso: NOW,
+    });
+    const occurrence = blocked.tasks[0]?.blockOccurrenceId;
+    expect(occurrence).toBeDefined();
+    const commented = addAgentComment(blocked, {
+      id: 'a',
+      author: 'orchestrator',
+      text: 'still missing',
+      nowIso: NOW,
+    });
+    expect(commented.tasks[0]?.columnId).toBe('blocked');
+    expect(commented.tasks[0]?.blockOccurrenceId).toBe(occurrence);
+    const triaged = requestTriage(commented, {
+      id: 'a',
+      reason: 'recover',
+      nowIso: NOW,
+    });
+    expect(triaged.tasks[0]?.columnId).toBe('triage');
+    expect(triaged.tasks[0]?.blockReason).toBe('inputs missing');
+    expect(triaged.tasks[0]?.blockOccurrenceId).toBe(occurrence);
+    const restated = blockCard(triaged, {
+      id: 'a',
+      reason: 'inputs missing',
+      nowIso: NOW,
+    });
+    expect(restated.tasks[0]?.columnId).toBe('blocked');
+    expect(restated.tasks[0]?.blockOccurrenceId).toBe(occurrence);
+    expect(restated.tasks[0]?.blockRetryCount).toBe(2);
+  });
+
+  test('a later worker block after unblock starts a new occurrence', () => {
+    const blocked = blockCard(board(task('a', 'ready')), {
+      id: 'a',
+      reason: 'inputs missing',
+      nowIso: NOW,
+    });
+    const first = blocked.tasks[0]?.blockOccurrenceId;
+    const unblocked = unblockCard(blocked, { id: 'a', nowIso: NOW });
+    const again = blockCard(unblocked, {
+      id: 'a',
+      reason: 'inputs missing',
+      nowIso: '2026-12-05T15:00:00.000Z',
+    });
+    expect(again.tasks[0]?.columnId).toBe('blocked');
+    expect(again.tasks[0]?.blockOccurrenceId).toBeDefined();
+    expect(again.tasks[0]?.blockOccurrenceId).not.toBe(first);
   });
 
   test('raw move to blocked does not set retry fields', () => {

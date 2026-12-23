@@ -1,6 +1,8 @@
-import { SESSION_EVENTS_PATH, type GuestSessionEventRequest } from '@openchamber/sdk';
+import { type GuestSessionEventRequest, SESSION_EVENTS_PATH } from '@openchamber/sdk';
 import type { CardAttachment } from '../domain/index.ts';
 import {
+  AMBIGUOUS_WORKER,
+  acquireResourceLock,
   applyBoardCatalogCommand,
   applyBoardCommand,
   applyBoardCommandChain,
@@ -12,37 +14,43 @@ import {
   type BoardEvent,
   type BoardState,
   boardDocumentResponse,
-  cardHasPrGate,
-  clearGoalJudgeLease,
   boardsListResponse,
   buildGoalContinuePrompt,
   buildSessionStartPromptWithPin,
   type ColumnId,
   type CompletionHandoff,
+  cardHasPrGate,
   childCardsOf,
+  classifySessionRole,
+  clearGoalJudgeLease,
   createEmptyBoard,
   explainDispatchIdle,
-  classifySessionRole,
-  workerWriteRefusal,
-  AMBIGUOUS_WORKER,
-  type WorkerWrite,
-  finishReviewAgentTurn,
-  recordReviewTurnFinished,
   findBoardEntry,
   findHotspotFileCardId,
+  finishReviewAgentTurn,
   isPrCompletionContractUrl,
   isValidPrCompletionContract,
   lastCompletedRunForCard,
   markGoalAwaitingJudge,
+  type ObservedCard,
   parsePrCompletionRepo,
+  type RepairReceipt,
+  recordReviewTurnFinished,
   recordTriageAgentFailure,
+  repairIdentityKey,
   requireActiveBoardEntry,
   resolveReviewPolicy,
+  resolveRootWorktree,
   resolveSessionStartModel,
   type SetBoardFiltersInput,
   stampEventSeqs,
   type TaskCard,
+  triageWriteRefusal,
   validateCardReadyToStart,
+  verifyReturnedWorktreeDirectory,
+  type WorkerWrite,
+  waitingCardForSession,
+  workerWriteRefusal,
   wrapLegacyDocument,
 } from '../domain/index.ts';
 import {
@@ -90,6 +98,7 @@ import {
   type ServiceSessionStatus,
 } from './hostSessions.ts';
 import { expandEnsureHotspotFileCard } from './hotspotWire.ts';
+import { planOriginCatalog } from './originDelivery.ts';
 import {
   PR_CHECKS_INACCESSIBLE_REASON,
   PR_CHECKS_UNAVAILABLE_REASON,
@@ -111,8 +120,12 @@ import {
 } from './sessionEvents.ts';
 import { sha256HexLower } from './sha256.ts';
 import { expandApplySwarmTemplate, parseApplySwarmTemplateWire } from './swarmWire.ts';
-import { expandDecomposeTriageCard, expandSpecifyTriageCard } from './triageWire.ts';
-import { planOriginCatalog } from './originDelivery.ts';
+import {
+  expandDecomposeTriageCard,
+  expandRepairTriageCard,
+  expandSpecifyTriageCard,
+  type RepairChildWire,
+} from './triageWire.ts';
 
 interface ServiceRequest {
   readonly method: string;
@@ -418,10 +431,15 @@ function workerWriteFromApply(type: string, input: Record<string, unknown>): Wor
   if (type === 'moveCard') {
     return { kind: 'move', cardId: typeof input.id === 'string' ? input.id : '' };
   }
+  if (type === 'blockCard') {
+    return { kind: 'block', cardId: typeof input.id === 'string' ? input.id : '' };
+  }
+  if (type === 'specifyTriageCard' || type === 'decomposeTriageCard') {
+    return { kind: 'triage', cardId: typeof input.cardId === 'string' ? input.cardId : '' };
+  }
   if (
     type === 'addAgentComment' ||
     type === 'addComment' ||
-    type === 'blockCard' ||
     type === 'completeCard' ||
     type === 'requestReview' ||
     type === 'heartbeatCard' ||
@@ -458,6 +476,32 @@ function workerWriteFromApply(type: string, input: Record<string, unknown>): Wor
     };
   }
   return { kind: 'other' };
+}
+
+function assertObservedRepair(board: BoardState, observed: unknown): void {
+  if (!Array.isArray(observed) || observed.length === 0) {
+    throw new Error('Repair proposal is stale');
+  }
+  for (const row of observed) {
+    if (row === null || typeof row !== 'object') {
+      throw new Error('Repair proposal is stale');
+    }
+    const snapshot = row as { cardId?: unknown; columnId?: unknown; parentIds?: unknown };
+    if (typeof snapshot.cardId !== 'string' || typeof snapshot.columnId !== 'string') {
+      throw new Error('Repair proposal is stale');
+    }
+    const card = board.tasks.find((task) => task.id === snapshot.cardId);
+    if (card === undefined || card.columnId !== snapshot.columnId) {
+      throw new Error('Repair proposal is stale');
+    }
+    const expected = Array.isArray(snapshot.parentIds)
+      ? snapshot.parentIds.filter((id): id is string => typeof id === 'string')
+      : [];
+    const actual = [...(card.parentIds ?? [])];
+    if (expected.length !== actual.length || expected.some((id, index) => id !== actual[index])) {
+      throw new Error('Repair proposal is stale');
+    }
+  }
 }
 
 function wireCommand(
@@ -580,6 +624,7 @@ function wireCommand(
           projectId: input.projectId as string,
           sessionId: input.sessionId as string,
           nowIso,
+          ...(typeof input.directory === 'string' ? { directory: input.directory } : {}),
         },
       };
     case 'linkCardParent':
@@ -1089,6 +1134,7 @@ export function createServiceApp(options: ServiceAppOptions): ServiceApp {
               projectId: prepared.projectId,
               title: prepared.title,
               ...(prepared.model === undefined ? {} : { model: prepared.model }),
+              ...(prepared.directory === undefined ? {} : { directory: prepared.directory }),
             }),
           );
         } catch (reason) {
@@ -1107,7 +1153,7 @@ export function createServiceApp(options: ServiceAppOptions): ServiceApp {
               entry.board,
               entry.events,
               prepared.cardId,
-              reason instanceof Error ? reason.message : String(reason),
+              reason,
               options.nowIso(),
             );
             if (failed.mutated) {
@@ -1610,7 +1656,7 @@ export function createServiceApp(options: ServiceAppOptions): ServiceApp {
       return undefined;
     }
     const kind =
-      eventType === 'turn-failed' && plan.kind === 'block'
+      eventType === 'turn-failed' && plan.kind === 'block' && plan.blockType !== 'capability'
         ? 'recovery'
         : eventType === 'turn-finished' && (plan.kind === 'review' || plan.kind === 'block')
           ? 'stop'
@@ -1799,11 +1845,12 @@ export function createServiceApp(options: ServiceAppOptions): ServiceApp {
             if (nudge !== undefined) {
               return { response: ack, followUp: nudge };
             }
-            if (plan.kind === 'triage-retry') {
+            if (plan.kind === 'triage-retry' || plan.kind === 'triage-settled') {
               let board = recordTriageAgentFailure(match.entry.board, {
                 id: match.card.id,
                 reason: plan.reason,
                 nowIso: options.nowIso(),
+                ...(plan.kind === 'triage-settled' ? { settle: true as const } : {}),
               });
               let failureEvents: BoardEvent[] = [];
               if (event.event.type === 'turn-failed') {
@@ -1833,7 +1880,8 @@ export function createServiceApp(options: ServiceAppOptions): ServiceApp {
             } else if (
               plan.kind === 'block' &&
               event.event.type === 'turn-failed' &&
-              match.card.columnId === 'running'
+              match.card.columnId === 'running' &&
+              plan.blockType !== 'capability'
             ) {
               const nowIso = options.nowIso();
               const limit = match.entry.board.dispatchFailureLimit;
@@ -2429,6 +2477,8 @@ export function createServiceApp(options: ServiceAppOptions): ServiceApp {
         }
       }
       let outcome: { readonly board: BoardState; readonly events: readonly BoardEvent[] };
+      let repairReceipt: RepairReceipt | undefined;
+      let repairReplay = false;
       let beforeBoard: BoardState = createEmptyBoard();
       let createCardId: string | undefined;
       let graphCards: readonly { readonly tempId: string; readonly cardId: string }[] | undefined;
@@ -2447,6 +2497,16 @@ export function createServiceApp(options: ServiceAppOptions): ServiceApp {
           }
           if (role.kind === 'worker') {
             const refusal = workerWriteRefusal(
+              role.cardId,
+              role.boardSlug === boardSlug,
+              workerWriteFromApply(type, input),
+            );
+            if (refusal !== undefined) {
+              return errorResponse(400, refusal);
+            }
+          }
+          if (role.kind === 'triage') {
+            const refusal = triageWriteRefusal(
               role.cardId,
               role.boardSlug === boardSlug,
               workerWriteFromApply(type, input),
@@ -2653,6 +2713,89 @@ export function createServiceApp(options: ServiceAppOptions): ServiceApp {
               input.description as string,
               nowIso,
             );
+          } else if (input.kind === 'repair') {
+            const target = active.board.tasks.find((task) => task.id === input.cardId);
+            if (target === undefined) {
+              throw new Error(`Card not found: ${String(input.cardId)}`);
+            }
+            if (typeof caller !== 'string') {
+              throw new Error('Caller session is required');
+            }
+            const claimId = typeof input.claimId === 'string' ? input.claimId.trim() : '';
+            const operationId =
+              typeof input.operationId === 'string' ? input.operationId.trim() : '';
+            if (claimId === '' || operationId === '') {
+              throw new Error('Repair identity is required');
+            }
+            const acceptedInput = JSON.stringify({
+              cardId: input.cardId,
+              kind: 'repair',
+              claimId,
+              operationId,
+              finalize: input.finalize === true,
+              title: typeof input.title === 'string' ? input.title : null,
+              description: typeof input.description === 'string' ? input.description : null,
+              evidence: typeof input.evidence === 'string' ? input.evidence : null,
+              observed: input.observed ?? null,
+              remove: input.remove ?? [],
+              add: input.add ?? [],
+              children: input.children ?? [],
+              childLinks: input.childLinks ?? [],
+            });
+            const identity = {
+              boardSlug,
+              cardId: String(input.cardId),
+              claimId,
+              operationId,
+            };
+            const existing = active.board.repairReceipts?.find(
+              (receipt) => repairIdentityKey(receipt) === repairIdentityKey(identity),
+            );
+            if (existing !== undefined) {
+              if (existing.callerSessionId !== caller || existing.acceptedInput !== acceptedInput) {
+                throw new Error('Repair operation conflict');
+              }
+              repairReceipt = existing;
+              repairReplay = true;
+              commands = [];
+            } else {
+              if (target.assigneeSessionId !== caller || target.triageClaimId !== claimId) {
+                throw new Error('Triage claim is not active');
+              }
+              assertObservedRepair(active.board, input.observed);
+              const children = Array.isArray(input.children)
+                ? (input.children as RepairChildWire[])
+                : [];
+              commands = expandRepairTriageCard(
+                active.board,
+                input.cardId as string,
+                typeof input.title === 'string' || typeof input.description === 'string'
+                  ? {
+                      ...(typeof input.title === 'string' ? { title: input.title } : {}),
+                      ...(typeof input.description === 'string'
+                        ? { description: input.description }
+                        : {}),
+                    }
+                  : undefined,
+                typeof input.evidence === 'string' ? input.evidence : undefined,
+                Array.isArray(input.remove)
+                  ? (input.remove as Array<{ childId: string; parentId: string }>)
+                  : [],
+                Array.isArray(input.add)
+                  ? (input.add as Array<{ childId: string; parentId: string }>)
+                  : [],
+                children,
+                Array.isArray(input.childLinks)
+                  ? (input.childLinks as Array<{
+                      childIndex: number;
+                      parentCardId?: string;
+                      parentChildIndex?: number;
+                    }>)
+                  : [],
+                nowIso,
+                options.newId,
+              );
+            }
           } else if (input.kind === 'decompose') {
             commands = expandDecomposeTriageCard(
               active.board,
@@ -2680,7 +2823,48 @@ export function createServiceApp(options: ServiceAppOptions): ServiceApp {
           } else {
             throw new Error('Invalid decompose kind');
           }
-          outcome = applyBoardCommandChain(active.board, commands, target.events.length);
+          outcome = repairReplay
+            ? { board: active.board, events: [] }
+            : applyBoardCommandChain(active.board, commands, target.events.length);
+          if (!repairReplay && type === 'decomposeTriageCard' && input.kind === 'repair') {
+            const createdIds = outcome.board.tasks
+              .filter((task) => !active.board.tasks.some((before) => before.id === task.id))
+              .map((task) => task.id);
+            const claimId = typeof input.claimId === 'string' ? input.claimId.trim() : '';
+            const operationId =
+              typeof input.operationId === 'string' ? input.operationId.trim() : '';
+            repairReceipt = {
+              boardSlug,
+              cardId: String(input.cardId),
+              claimId,
+              operationId,
+              callerSessionId: typeof caller === 'string' ? caller : '',
+              createdIds,
+              observed: Array.isArray(input.observed) ? (input.observed as ObservedCard[]) : [],
+              acceptedInput: JSON.stringify({
+                cardId: input.cardId,
+                kind: 'repair',
+                claimId,
+                operationId,
+                finalize: input.finalize === true,
+                title: typeof input.title === 'string' ? input.title : null,
+                description: typeof input.description === 'string' ? input.description : null,
+                evidence: typeof input.evidence === 'string' ? input.evidence : null,
+                observed: input.observed ?? null,
+                remove: input.remove ?? [],
+                add: input.add ?? [],
+                children: input.children ?? [],
+                childLinks: input.childLinks ?? [],
+              }),
+            };
+            outcome = {
+              board: {
+                ...outcome.board,
+                repairReceipts: [...(outcome.board.repairReceipts ?? []), repairReceipt],
+              },
+              events: outcome.events,
+            };
+          }
         } else if (type === 'createCardGraph') {
           const command = wireCommand(
             type,
@@ -2903,11 +3087,17 @@ export function createServiceApp(options: ServiceAppOptions): ServiceApp {
           entry.slug === boardSlug ? { ...entry, board: outcome.board, events: nextEvents } : entry,
         ),
       };
-      await writeDocument(nextCatalog, false);
+      if (!repairReplay) {
+        await writeDocument(nextCatalog, false);
+      }
       const gcWarning =
-        gcCandidates.length === 0 ? undefined : await gcAttachments(nextCatalog, gcCandidates);
-      await emitBoardChanged();
-      const wake = wakeModeAfterApply(type, beforeBoard, outcome.board);
+        repairReplay || gcCandidates.length === 0
+          ? undefined
+          : await gcAttachments(nextCatalog, gcCandidates);
+      if (!repairReplay) {
+        await emitBoardChanged();
+      }
+      const wake = repairReplay ? undefined : wakeModeAfterApply(type, beforeBoard, outcome.board);
       if (wake !== undefined) {
         schedulePass(boardSlug, wake);
       }
@@ -2922,6 +3112,7 @@ export function createServiceApp(options: ServiceAppOptions): ServiceApp {
         ...(gcWarning === undefined ? {} : { gcWarning }),
         ...(createCardId === undefined ? {} : { cardId: createCardId }),
         ...(graphCards === undefined ? {} : { graphCards }),
+        ...(repairReceipt === undefined ? {} : { receipt: repairReceipt }),
       });
     });
     for (const sessionId of hostAfterApply.stopIds) {
@@ -2988,6 +3179,105 @@ export function createServiceApp(options: ServiceAppOptions): ServiceApp {
         ...(createdId === undefined ? {} : { cardId: createdId }),
       });
     });
+  }
+
+  async function acquireLock(body: unknown): Promise<ServiceResponse> {
+    if (!isRecord(body)) {
+      return errorResponse(400, 'Invalid apply wire');
+    }
+    const keys = Object.keys(body);
+    if (
+      keys.length !== 4 ||
+      keys.some(
+        (key) =>
+          key !== 'boardSlug' &&
+          key !== 'callerSessionId' &&
+          key !== 'resource' &&
+          key !== 'parentCardId',
+      ) ||
+      typeof body.boardSlug !== 'string' ||
+      typeof body.callerSessionId !== 'string' ||
+      typeof body.resource !== 'string' ||
+      typeof body.parentCardId !== 'string'
+    ) {
+      return errorResponse(400, 'Invalid apply wire');
+    }
+    const boardSlug = body.boardSlug.trim();
+    const callerSessionId = body.callerSessionId.trim();
+    const resource = body.resource.trim();
+    const parentCardId = body.parentCardId.trim();
+    if (boardSlug === '') {
+      return errorResponse(400, 'boardSlug is required');
+    }
+    if (callerSessionId === '') {
+      return errorResponse(400, 'Caller session is required');
+    }
+    if (resource === '') {
+      return errorResponse(400, 'Resource key is required');
+    }
+    if (parentCardId === '') {
+      return errorResponse(400, 'parentCardId is required');
+    }
+    let stopSessionId: string | undefined;
+    let timeoutMs: number | undefined;
+    const applied = await enqueue(async () => {
+      const current = await openCatalog();
+      if (current === undefined) {
+        return errorResponse(404, MISSING_DOCUMENT);
+      }
+      const entry = requireActiveBoardEntry(current, boardSlug);
+      const replay = waitingCardForSession(entry.board, callerSessionId, resource);
+      if (replay !== undefined && replay.resourceWait !== undefined) {
+        return response(200, {
+          status: 'waiting',
+          ownerCardId: replay.resourceWait.ownerCardId,
+        });
+      }
+      const role = classifySessionRole(current, callerSessionId);
+      if (role.kind === 'ambiguous') {
+        return errorResponse(400, AMBIGUOUS_WORKER);
+      }
+      if (role.kind !== 'worker' || role.boardSlug !== boardSlug) {
+        return errorResponse(400, 'Lock acquisition requires an active worker');
+      }
+      const caller = entry.board.tasks.find((task) => task.id === role.cardId);
+      if (caller === undefined || caller.columnId !== 'running') {
+        return errorResponse(400, 'Lock acquisition requires an active worker');
+      }
+      try {
+        const result = acquireResourceLock(entry.board, {
+          callerCardId: caller.id,
+          parentCardId,
+          resource,
+          nowIso: options.nowIso(),
+        });
+        const nextCatalog = {
+          boards: current.boards.map((item) =>
+            item.slug === boardSlug ? { ...item, board: result.board } : item,
+          ),
+        };
+        await writeDocument(nextCatalog, false);
+        await emitBoardChanged();
+        if (result.status === 'waiting') {
+          stopSessionId = caller.assigneeSessionId;
+          timeoutMs = entry.board.hostCallTimeoutMs;
+          schedulePass(boardSlug, 'claim');
+        }
+        return response(200, { status: result.status, ownerCardId: result.ownerCardId });
+      } catch (reason) {
+        const message = messageOf(reason);
+        return errorResponse(message.startsWith('Board not found:') ? 404 : 400, message);
+      }
+    }).catch((reason) =>
+      errorResponse(
+        messageOf(reason).startsWith('Board not found:') ? 404 : 400,
+        messageOf(reason),
+      ),
+    );
+    if (stopSessionId !== undefined) {
+      await bestEffortStop(stopSessionId, timeoutMs, 'after resource wait');
+    }
+    return applied;
   }
 
   async function handle(request: ServiceRequest): Promise<ServiceResponse> {
@@ -3081,6 +3371,26 @@ export function createServiceApp(options: ServiceAppOptions): ServiceApp {
           ...(card.blockType === undefined ? {} : { blockType: card.blockType }),
           ...(card.blockReason === undefined ? {} : { blockReason: card.blockReason }),
           ...(card.blockRetryCount === undefined ? {} : { blockRetryCount: card.blockRetryCount }),
+          ...(card.blockOccurrenceId === undefined
+            ? {}
+            : { blockOccurrenceId: card.blockOccurrenceId }),
+          ...(card.triageClaimId === undefined ? {} : { triageClaimId: card.triageClaimId }),
+          ...(card.parentIds === undefined ? {} : { parentIds: [...card.parentIds] }),
+          ...(card.resourceWait === undefined
+            ? {}
+            : {
+                resourceWait: {
+                  resource: card.resourceWait.resource,
+                  ownerCardId: card.resourceWait.ownerCardId,
+                },
+              }),
+          ...(card.worktreeRequested === true ? { worktreeRequested: true } : {}),
+          ...(card.worktreeDirectory === undefined
+            ? {}
+            : { worktreeDirectory: card.worktreeDirectory }),
+          ...(card.worktreeProjectId === undefined
+            ? {}
+            : { worktreeProjectId: card.worktreeProjectId }),
           ...(card.blockedFromReview === undefined
             ? {}
             : { blockedFromReview: card.blockedFromReview }),
@@ -3194,6 +3504,15 @@ export function createServiceApp(options: ServiceAppOptions): ServiceApp {
           }
           if (role.kind === 'worker') {
             const refusal = workerWriteRefusal(role.cardId, role.boardSlug === boardSlug, {
+              kind: 'own',
+              cardId: body.cardId,
+            });
+            if (refusal !== undefined) {
+              return errorResponse(400, refusal);
+            }
+          }
+          if (role.kind === 'triage') {
+            const refusal = triageWriteRefusal(role.cardId, role.boardSlug === boardSlug, {
               kind: 'own',
               cardId: body.cardId,
             });
@@ -3327,6 +3646,9 @@ export function createServiceApp(options: ServiceAppOptions): ServiceApp {
         ),
       );
     }
+    if (request.method === 'POST' && request.path === '/v1/locks/acquire') {
+      return acquireLock(request.body);
+    }
     if (request.method === 'GET' && request.path === '/v1/session-role') {
       const sessionId = request.query?.sessionId?.trim() ?? '';
       if (sessionId === '') {
@@ -3338,9 +3660,9 @@ export function createServiceApp(options: ServiceAppOptions): ServiceApp {
           return errorResponse(404, MISSING_DOCUMENT);
         }
         const role = classifySessionRole(catalog, sessionId);
-        if (role.kind === 'worker') {
+        if (role.kind === 'worker' || role.kind === 'triage') {
           return response(200, {
-            kind: 'worker',
+            kind: role.kind,
             boardSlug: role.boardSlug,
             cardId: role.cardId,
           });
@@ -3521,6 +3843,8 @@ export function createServiceApp(options: ServiceAppOptions): ServiceApp {
         readonly title: string;
         readonly model?: string;
         readonly hostCallTimeoutMs?: number;
+        readonly directory?: string;
+        readonly worktreeRequired: boolean;
       };
       let prepared: PreparedStart | ServiceResponse;
       try {
@@ -3531,6 +3855,7 @@ export function createServiceApp(options: ServiceAppOptions): ServiceApp {
           }
           const entry = requireActiveBoardEntry(catalog, boardSlug);
           const ready = validateCardReadyToStart(entry.board, cardId);
+          const worktree = resolveRootWorktree(entry.board, cardId);
           const prompt = buildSessionStartPromptWithPin(entry.board, ready, boardSlug);
           const model = resolveSessionStartModel(ready);
           assertGuestStartBounds({
@@ -3547,6 +3872,8 @@ export function createServiceApp(options: ServiceAppOptions): ServiceApp {
             ...(entry.board.hostCallTimeoutMs === undefined
               ? {}
               : { hostCallTimeoutMs: entry.board.hostCallTimeoutMs }),
+            ...(worktree.directory === undefined ? {} : { directory: worktree.directory }),
+            worktreeRequired: worktree.required,
           };
         });
       } catch (reason) {
@@ -3568,8 +3895,27 @@ export function createServiceApp(options: ServiceAppOptions): ServiceApp {
             projectId: prepared.projectId,
             title: prepared.title,
             ...(prepared.model === undefined ? {} : { model: prepared.model }),
+            ...(prepared.directory === undefined ? {} : { directory: prepared.directory }),
           }),
         );
+        try {
+          const catalog = await enqueue(async () => openCatalog());
+          const entry =
+            catalog === undefined ? undefined : requireActiveBoardEntry(catalog, boardSlug);
+          if (entry !== undefined) {
+            verifyReturnedWorktreeDirectory(entry.board, cardId, started.directory);
+            if (prepared.directory !== undefined && started.directory !== prepared.directory) {
+              throw new Error('Host returned a different working directory');
+            }
+          }
+        } catch (reason) {
+          await bestEffortStop(
+            started.sessionId,
+            prepared.hostCallTimeoutMs,
+            'after worktree mismatch',
+          );
+          return errorResponse(400, messageOf(reason));
+        }
         return response(200, {
           sessionId: started.sessionId,
           directory: started.directory,

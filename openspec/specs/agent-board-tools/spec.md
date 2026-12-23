@@ -8,26 +8,24 @@ Eleven OpenCode plugin tools (`kanban_create|show|comment|move|complete|heartbea
 
 ### Requirement: OpenCode plugin tools and discovery
 
-The package MUST ship `contributes.opencodePlugin: "plugin"` with `plugin/package.json` satisfying SDK folder-entry rules and a built self-contained `plugin/index.js` that default-exports `{ id: 'kanban-flow', setup }` and registers exactly these twenty-five tool ids: `kanban_approve_review`, `kanban_attach`, `kanban_attachment_read`, `kanban_block`, `kanban_clarify`, `kanban_comment`, `kanban_complete`, `kanban_create`, `kanban_create_graph`, `kanban_decompose`, `kanban_diagnostics`, `kanban_edit`, `kanban_goal_verdict`, `kanban_heartbeat`, `kanban_link`, `kanban_list`, `kanban_move`, `kanban_projects`, `kanban_reject_review`, `kanban_request_review`, `kanban_request_triage`, `kanban_resolve_blocked`, `kanban_show`, `kanban_unblock`, and `kanban_unlink`. The built entry MUST contain no package imports. Each tool MUST answer `{ content: string }`. The plugin and service MUST NEVER call a model or import `src/host/generate.ts`. No new manifest capabilities are required for these tools.
+The package MUST retain `contributes.opencodePlugin: "plugin"`, the SDK folder entry, and a self-contained `plugin/index.js` default-exporting `{ id: 'kanban-flow', setup }`. The registered tools MUST be `kanban_acquire_lock`, `kanban_approve_review`, `kanban_attach`, `kanban_attachment_read`, `kanban_block`, `kanban_clarify`, `kanban_comment`, `kanban_complete`, `kanban_create`, `kanban_create_graph`, `kanban_decompose`, `kanban_diagnostics`, `kanban_edit`, `kanban_goal_verdict`, `kanban_heartbeat`, `kanban_link`, `kanban_list`, `kanban_move`, `kanban_projects`, `kanban_reject_review`, `kanban_request_review`, `kanban_request_triage`, `kanban_resolve_blocked`, `kanban_show`, `kanban_unblock` and `kanban_unlink`. Preserve `{ content: string }`, required non-blank `boardSlug` except for list and projects, and no package imports, new permissions or service/plugin model calls.
 
-Plugin discovery MUST read `listen.json` as `{ port: number, token: string }` and call `http://127.0.0.1:<port>/…` with `Authorization: Bearer <token>`. The data directory MUST be resolved in this order: (1) non-blank `process.env.OPENCHAMBER_SERVICE_DATA_DIR` when set; (2) otherwise `$OPENCHAMBER_DATA_DIR/guest-data/kanban-flow` when `OPENCHAMBER_DATA_DIR` is set, else `<homedir>/.config/openchamber/guest-data/kanban-flow`, and only when that folder contains `listen.json`. The plugin MUST NOT invent a port, token, URL, or board slug. When neither path yields a readable `listen.json`, tool content MUST name `listen.json` / `guest-data` and tell the user to open the Kanban Flow board once so the host starts the service, and MUST NOT mutate the board. Invalid `listen.json`, unreachable service, or missing/invalid Bearer responses MUST produce tool error content and MUST NOT mutate the board.
-
-`kanban_list` and `kanban_projects` MUST NOT use the helper that adds required `boardSlug`. Every other tool MUST still require a non-blank `boardSlug`.
+Read `listen.json` from non-blank `OPENCHAMBER_SERVICE_DATA_DIR`, otherwise from `guest-data/kanban-flow` under `OPENCHAMBER_DATA_DIR` or the documented `<homedir>/.config/openchamber` root. Use its port and token for authenticated loopback calls without displaying them. Missing discovery MUST explain where the host file belongs and how to start the board. Invalid discovery, authorization or connectivity MUST report an error without inventing settings or modifying data.
 
 #### Scenario: Tool ids and self-contained plugin entry
 
-- **WHEN** the built plugin and package manifest are inspected
-- **THEN** the default export id is `kanban-flow`, the twenty-five locked tool ids are registered, and the bundle has no package import statements
+- **WHEN** the packaged plugin is loaded
+- **THEN** all listed tools register, the lock tool requires a board and discovery failure cannot write to a board
 
 #### Scenario: Discovery failures leave the board unchanged
 
-- **WHEN** a tool runs with neither `OPENCHAMBER_SERVICE_DATA_DIR` nor a host `guest-data/kanban-flow/listen.json`, or with invalid `listen.json`, or against an unreachable service / invalid token
-- **THEN** the tool returns error `{ content }` (naming `listen.json` / `guest-data` when the host file is missing) and no board document write occurs
+- **WHEN** the listener is absent, invalid or unreachable
+- **THEN** error content is returned without a board mutation
 
 #### Scenario: Guest-data listen is used without SERVICE_DATA_DIR
 
-- **WHEN** `OPENCHAMBER_SERVICE_DATA_DIR` is unset and `<openchamber-data>/guest-data/kanban-flow/listen.json` exists with a live service
-- **THEN** tools authenticate with that listen file and may mutate the board
+- **WHEN** no service directory override exists and the host-created listener is valid
+- **THEN** the plugin uses its authenticated loopback endpoint
 
 ### Requirement: kanban_create tool
 
@@ -173,39 +171,37 @@ Plugin discovery MUST read `listen.json` as `{ port: number, token: string }` an
 
 ### Requirement: kanban_complete tool
 
-`kanban_complete` MUST accept `{ cardId: string, summary: string, handoff?: CompletionHandoff }`. Before discovery or HTTP it MUST reject non-blank checks: `summary.trim() === ''` → error content `Completion summary is required`; when `handoff` key is present and value is not a plain object → local error content `Completion handoff must be an object` with no HTTP call. For valid input it MUST `POST /v1/apply` `{ type: 'completeCard', input: { id: cardId, summary, ...(handoff included only when key present) } }` with no `nowIso`. Domain MUST move the card to `done`, set `completionSummary` to the verbatim `summary` string (trim used only for the emptiness check), omit all block memory fields on success per `block-unblock`, run the locked complete/re-complete attempt algorithm in `run-history` (close-open / patch-last-completed without `card.run_ended` / append-closed with `card.run_ended`), emit `card.completed` then `card.run_ended` only when the algorithm closes or appends a completed attempt, then primary `card.moved` then any decomposed-parent join cascades per `moveCard` to `done`. Empty object `{}` on wire MUST be stored on the attempt when sent.
-
-The plugin MUST register exactly twelve tool ids; `APPLY_TYPES` count MUST be twenty-five at the service.
+`kanban_complete` MUST retain required board and card IDs, a non-blank summary and optional plain-object handoff. Return `Completion summary is required` or `Completion handoff must be an object` locally for invalid input. Submit `completeCard` with the verbatim summary and supplied handoff, including an empty object, without `nowIso`. Preserve completion and review gates. On success set Done and `completionSummary`, clear block memory, and follow run history rules: close an open attempt, patch a last completed attempt, or append a completed attempt. Emit `card.completed`, `card.run_ended` only for a close or append, then the move and applicable cascades. Locks are released only when the owning group has no remaining active card.
 
 #### Scenario: Complete requires summary and moves to done with cascades
 
-- **WHEN** `kanban_complete` runs with a non-blank summary on a card that joins a decomposed parent
-- **THEN** the card is `done` with `completionSummary` set, events begin `[card.completed, card.run_ended, card.moved, …join cascades]` when an open attempt or appended closed row closes, matching `moveCard` to `done`
+- **WHEN** completion with a valid summary closes the last producer
+- **THEN** the primary completion and run events precede any eligible parent promotion
 
 #### Scenario: Complete with optional handoff object
 
-- **WHEN** `kanban_complete` runs with non-blank summary and `handoff: { howVerified: "ci" }` on a running card with an open attempt
-- **THEN** apply succeeds, the closed attempt carries handoff, and tool content reports success
+- **WHEN** a worker completes a child with a handoff
+- **THEN** the result is recorded on that attempt, eligible consumers advance, and the parent's lock is retained
 
 #### Scenario: Complete from blocked clears block memory
 
-- **WHEN** `kanban_complete` runs on a card in `blocked` with block fields set
-- **THEN** apply succeeds and the done card omits all block memory keys
+- **WHEN** a permitted completion succeeds on a blocked card
+- **THEN** its active block fields are absent in Done
 
 #### Scenario: Blank summary is rejected
 
-- **WHEN** `kanban_complete` runs with blank summary
-- **THEN** the error is `Completion summary is required` (via tool content) and the board is unchanged without HTTP
+- **WHEN** a summary is blank
+- **THEN** the local error is `Completion summary is required`
 
 #### Scenario: Non-object handoff is rejected locally
 
-- **WHEN** `kanban_complete` runs with `handoff: "x"`
-- **THEN** tool content is `Completion handoff must be an object` and no HTTP request is sent
+- **WHEN** a handoff is a string
+- **THEN** the plugin reports `Completion handoff must be an object` without applying
 
 #### Scenario: Re-complete replaces completionSummary
 
-- **WHEN** card `a` is already `done` with `completionSummary` `'Old'`, a closed `completed` attempt, and `kanban_complete` runs with summary `'New'` omitting `handoff`
-- **THEN** the card stays `done` with `completionSummary` `'New'`, events are `[card.completed, card.moved, …cascades]` with no `card.run_ended`, and the last `completed` attempt summary becomes `'New'` with `handoff` omitted on that attempt
+- **WHEN** a completed card receives a corrected summary without a handoff
+- **THEN** the last completed attempt is patched without its previous handoff and no duplicate run end or release occurs
 
 ---
 
@@ -348,43 +344,55 @@ Each of the thirteen tools (`kanban_create`, `kanban_show`, `kanban_comment`, `k
 
 ### Requirement: kanban_clarify tool
 
-`kanban_clarify` MUST accept JSON Schema input `{ boardSlug: string, cardId: string, title: string, description: string }` only (`description` MAY be empty or whitespace-only; only `title` MUST be non-blank after trim). It MUST reject blank `boardSlug.trim()` or blank `title.trim()` with error content and no board change. On success it MUST `POST /v1/apply` with `{ boardSlug, command: { type: 'specifyTriageCard', input: { cardId, title, description } } }` (no `nowIso`) and return success content. The target card MUST be in `triage` at apply time or the service error surfaces as tool error content. Success MUST leave the card in `triage` so a following `kanban_decompose` in the same turn can run.
+`kanban_clarify` MUST accept `boardSlug`, `cardId`, non-blank `title`, and string `description` which may be empty. Without explicit finalization it MUST post `specifyTriageCard` without `nowIso`, keep the card in Triage and retain the session. Explicit `finalize: true` MUST submit the terminal `decomposeTriageCard` repair variant with the corrected brief, recovery context and any existing-edge edits, without requiring children. Repairs MUST require the current claim and reject blank identities, stale data and edits outside the claim. Local schema errors MUST NOT issue writes.
+
+#### Scenario: Clarification-only outcome
+
+- **WHEN** a worker's erroneous input reference has been corrected with evidence and the Triage agent finalizes the brief
+- **THEN** the original card exits Triage subject to its current gates and no child is created
 
 #### Scenario: Clarify applies specifyTriageCard wire
 
-- **WHEN** `kanban_clarify` runs with non-blank `boardSlug`, `cardId`, `title`, and `description` for a triage card
-- **THEN** the service expands and chains `updateCard`, `moveCard` to `todo`, and `recordTriageSpecified` in one write, and tool content reports success
+- **WHEN** a valid preliminary clarification is submitted
+- **THEN** the same session remains available to submit the final graph
 
 #### Scenario: Blank title is rejected locally
 
-- **WHEN** `kanban_clarify` runs with blank `title`
-- **THEN** the tool returns error content and no HTTP apply is sent
+- **WHEN** a clarification supplies only whitespace for the title
+- **THEN** the plugin refuses it before HTTP
 
 ---
 
 ### Requirement: kanban_decompose tool
 
-`kanban_decompose` MUST accept `{ boardSlug: string, cardId: string }` and **exactly one** of: (a) non-blank `title` (and `description` string) → service wire `decomposeTriageCard` with `kind: 'specify'`, or (b) non-empty `children` array (plus optional `links` and optional `parent` object) → wire `kind: 'decompose'` with `assigneeProjectId` on children when set. When `children` is non-empty and `links` is omitted or empty, the plugin MUST synthesize one link per child `{ childIndex, parentCardId: cardId }` before apply. Supplying neither mode, or both modes, MUST return tool error content with no apply. Child entries MUST use `{ title, description?, assigneeProjectId? }`; explicit links MUST use `{ childIndex, parentCardId?, parentChildIndex? }` per service validation. On successful apply, tool content MUST surface service response field `notice` verbatim when present (including `triage_children_already_created` on idempotent no-op). The plugin MUST NOT call `host.generate`.
+`kanban_decompose` MUST require a board and card and exactly one of a non-blank title with description or non-empty children. The former sends `kind: 'specify'`; ordinary creation sends `kind: 'decompose'`. Children carry `title`, optional `description` and optional `assigneeProjectId`. Preserve optional parent edits and the `childIndex` link format with exactly one of `parentCardId` or `parentChildIndex`. Omitted or empty links synthesize direct links to the target. Preserve `triage_children_already_created` for ordinary replay. Reject mixed or missing modes locally. No model calls.
+
+For an explicit repair including genuinely new work, the plugin MUST submit the new children, links, existing-edge edits and recovery context together as `kind: 'repair'`. A returning agent MUST NOT resubmit an ordinary split to bypass validation. Reuse existing card IDs for existing work.
+
+#### Scenario: Existing and new producers
+
+- **WHEN** one missing input has a producer and another requires genuinely new work
+- **THEN** the agent submits a single repair linking the existing producer and creating only the other one
 
 #### Scenario: Decompose specify mode posts kind specify
 
-- **WHEN** `kanban_decompose` runs with `title` and `description` only (no `children`)
-- **THEN** `POST /v1/apply` sends `decomposeTriageCard` with `kind: 'specify'` and the same expand as `specifyTriageCard`
+- **WHEN** title and description alone are supplied
+- **THEN** the wire uses `kind: 'specify'` and keeps the session
 
 #### Scenario: Decompose graph mode posts kind decompose
 
-- **WHEN** `kanban_decompose` runs with one child and no `links` (or one link `parentCardId` equal to `cardId`), and no `title`/`description` pair
-- **THEN** apply creates the child, links parent, sets marker, moves parent to `todo`, and appends `card.triage_decomposed`
+- **WHEN** ordinary child creation omits links
+- **THEN** `kind: 'decompose'` carries direct links to the target
 
 #### Scenario: XOR violation rejects without HTTP
 
-- **WHEN** `kanban_decompose` runs with both `title`+`description` and non-empty `children`
-- **THEN** tool error content is returned and no apply request is sent
+- **WHEN** the caller supplies both independent modes
+- **THEN** validation returns an error before posting
 
 #### Scenario: Idempotent notice surfaces in tool content
 
-- **WHEN** `kanban_decompose` graph mode runs for a card that already has `triageDecomposedChildIds`
-- **THEN** HTTP 200 includes `notice: 'triage_children_already_created'`, no emit occurs, and tool content includes that notice
+- **WHEN** the original split is repeated for a marked card
+- **THEN** the plugin returns the service notice without reporting new children
 
 ### Requirement: Show exposes schedule and dispatch failure count
 
@@ -404,37 +412,6 @@ Each of the thirteen tools (`kanban_create`, `kanban_show`, `kanban_comment`, `k
 
 - **WHEN** `kanban_show` runs for a card with `blockRetryCount: 2`
 - **THEN** content includes `Block retry count: 2`
-
-### Requirement: Agent APPLY_TYPES count forty-one
-
-Plugin agent board tools MUST recognize service `APPLY_TYPES` length forty-one including `deleteCard`, `deleteCards`, `setMaxAttachmentBytes`, `removeCardAttachment`, `createCardGraph`, and `editCardFields`. Documentation for agent apply coverage MUST state forty-one types.
-
-#### Scenario: Apply types length is forty-one
-
-- **WHEN** `src/service/app.ts` `APPLY_TYPES` is parsed
-- **THEN** it has length 41 and includes `createCardGraph` and `editCardFields`
-
-#### Scenario: Agent tool allowlist includes deleteCard type
-
-- **WHEN** agent apply validation compares command type to `APPLY_TYPES`
-- **THEN** `deleteCard` is a listed apply type
-
-#### Scenario: Apply types length documented as thirty
-
-- **WHEN** agent-board-tools documentation of apply coverage is inspected
-- **THEN** it states forty-one APPLY_TYPES including `deleteCards`, the attachment commands, `createCardGraph`, and `editCardFields`
-
-#### Scenario: Apply types length documented as forty-one
-
-- **WHEN** agent-board-tools documentation of apply coverage is inspected
-- **THEN** it states forty-one APPLY_TYPES including `createCardGraph` and `editCardFields`
-
-#### Scenario: Agent tool allowlist includes deleteCards type
-
-- **WHEN** agent apply validation compares command type to `APPLY_TYPES`
-- **THEN** `deleteCards` is a listed apply type and length is 41
-
----
 
 ### Requirement: No new agent delete or bulk tools
 
@@ -697,41 +674,48 @@ Plugin tool descriptions for `kanban_complete`, `kanban_request_review`, `kanban
 
 ### Requirement: kanban_diagnostics reads dispatch idle reasons
 
-`kanban_diagnostics` MUST require a non-blank `boardSlug`. A missing or blank slug MUST return `boardSlug is required` and MUST NOT send a request. The tool MUST `GET /v1/boards/<slug>/dispatch-idle` and MUST NOT apply a command. On `200` the content MUST be one line per reason, in order: a reason without `cardId` is its `message`; a reason with `cardId` is `<cardId>: <message>`. When `maxConcurrentRunning` is unset the content MUST include the line `Dispatcher is off: maxConcurrentRunning is unset`. On a non-2xx response the content MUST be the response `error` string. The tool MUST NOT invent a cap or a project id. `APPLY_TYPES` length MUST stay forty-one.
+`kanban_diagnostics` MUST require `boardSlug`, return `boardSlug is required` locally when blank, and read `/v1/boards/<slug>/dispatch-idle` without posting commands. Print reasons in order, prefixing card messages with `<cardId>: `. Retain `Dispatcher is off: maxConcurrentRunning is unset` and surface non-success errors. Report resource waits with key and owner, distinguish machine causes and never invent a project or cap.
 
 #### Scenario: Unset cap returns the dispatcher-off line
 
-- **WHEN** `kanban_diagnostics` runs for a board whose `maxConcurrentRunning` is unset
-- **THEN** the content includes `Dispatcher is off: maxConcurrentRunning is unset` and no apply command was posted
+- **WHEN** no dispatch capacity is configured
+- **THEN** the tool reports that the dispatcher is off
 
 #### Scenario: Blank slug does not fetch
 
-- **WHEN** `kanban_diagnostics` runs with `boardSlug` `   `
-- **THEN** the content is `boardSlug is required` and no GET is sent
+- **WHEN** a slug contains only whitespace
+- **THEN** the tool returns `boardSlug is required` before HTTP
 
 #### Scenario: Card reason is prefixed with the card id
 
-- **WHEN** the idle report has `missing_project` for card `c1` with message `Project is required to start`
-- **THEN** the content includes the line `c1: Project is required to start`
+- **WHEN** a worker has yielded its slot waiting for a resource
+- **THEN** the read identifies the waiter, key and holder without mutating the board
 
 ### Requirement: Session role for plugin writes
 
-The domain MUST export `classifySessionRole(catalog, sessionId)`. A blank `sessionId` MUST yield `{ kind: 'orchestrator' }` and MUST NOT be used by write tools. The scan MUST consider only non-archived boards and only cards with `columnId === 'running'` whose `assigneeSessionId` equals `sessionId`. Zero matches MUST yield `{ kind: 'orchestrator' }`. One match MUST yield `{ kind: 'worker', boardSlug, cardId }` for that card. More than one match MUST yield `{ kind: 'ambiguous' }`. `GET /v1/session-role?sessionId=` MUST require bearer auth and MUST return that classification as JSON. Write tools MUST read the caller from the execute context key `sessionID`, or `sessionId` when `sessionID` is absent. A write tool with a blank caller MUST return content `Caller session is required` and MUST NOT call the service. A write tool whose classification is `ambiguous` MUST return content `Ambiguous worker session` and MUST NOT apply. Apply and attachment POST MUST send top-level `callerSessionId` when the caller is non-blank. When `callerSessionId` is absent, apply MUST NOT apply the worker gate. When it is present, the service MUST classify again and MUST refuse a worker with the same content strings as the plugin, without writing.
+The plugin MUST take the session from execute context `sessionID` or `sessionId` when the former is absent. Blank callers receive `Caller session is required` before HTTP. The authenticated role route and service MUST classify active board assignments consistently: a unique Running match identifies its worker, a unique attached Triage match identifies its scoped Triage session, multiple matches yield `Ambiguous worker session` without applying, and otherwise unassigned sessions retain the orchestrator role. A completed or stale claim MUST NOT authorize further repairs.
+
+Apply and attachment writes MUST forward the non-blank `callerSessionId` and revalidate at commit. Ordinary guest operations without a caller retain their guest contract. Triage writes MUST be confined to clarification, decomposition, repair and block of the claimed card, with only relevant graph edits. Lock acquisition requires an active worker and the separate acquisition endpoint. Role lookup alone MUST NOT authorize a mutation.
 
 #### Scenario: Running assignee is a worker
 
-- **WHEN** non-archived board `ops` has one `running` card `c1` with `assigneeSessionId` `ses-1` and `classifySessionRole` runs for `ses-1`
-- **THEN** the result is `{ kind: 'worker', boardSlug: 'ops', cardId: 'c1' }`
+- **WHEN** one Running assignment matches the session
+- **THEN** the worker is scoped to that board and card
 
 #### Scenario: Session without a running card is an orchestrator
 
-- **WHEN** no running card has `assigneeSessionId` `ses-2`
-- **THEN** `classifySessionRole` returns `{ kind: 'orchestrator' }`
+- **WHEN** an ordinary session has no worker or Triage assignment
+- **THEN** the orchestrator role applies
 
 #### Scenario: Two running cards are ambiguous
 
-- **WHEN** two running cards on one or more boards share `assigneeSessionId` `ses-1`
-- **THEN** classification is `{ kind: 'ambiguous' }` and a write tool returns `Ambiguous worker session` without apply
+- **WHEN** two active cards match a caller
+- **THEN** the plugin refuses the write with `Ambiguous worker session`
+
+#### Scenario: Wrong target
+
+- **WHEN** a Triage session attempts a repair on another board or another agent's card
+- **THEN** the service refuses the write even if the plugin's earlier lookup succeeded
 
 ### Requirement: Worker write allowlist
 
@@ -807,3 +791,41 @@ A worker MUST be allowed to apply `addAgentComment`, `addComment`, `blockCard`, 
 
 - **WHEN** create names two parents whose origin session ids differ
 - **THEN** the error is `Origin sessions differ` and the board is unchanged
+
+### Requirement: Create tools carry an explicit worktree request
+
+`kanban_create` and `kanban_create_graph` descriptions MUST tell the orchestrator to decide whether the new card needs a separate worktree and, when it does, to pass that request as an explicit parameter. The tools MUST accept optional `worktree: true` on `kanban_create` and on each `kanban_create_graph` node. Omission MUST mean no separate worktree was requested. The plugin MUST forward the parameter and MUST NOT invent a directory.
+
+#### Scenario: Orchestrator requests a separate worktree
+
+- **WHEN** the orchestrator creates a card with `worktree: true`
+- **THEN** the create call carries that request and a later start uses the confirmed directory returned for it
+
+#### Scenario: Create without a worktree request
+
+- **WHEN** the orchestrator omits `worktree`
+- **THEN** the card is created without provisioning a separate working copy
+
+### Requirement: Repair context and compact agent receipts
+
+`kanban_show` MUST expose the observed state, links, block and attempt history, decisions and result references. Repairs MUST bind operation identity and affected snapshots to the claim and identify each edge by both IDs.
+
+#### Scenario: Stale link
+
+- **WHEN** the observed parent set differs at apply time
+- **THEN** no part of the proposed change is committed
+
+### Requirement: Operation-specific write results
+
+Plugin writes MUST return outcome, affected IDs and placement, created ID mappings, relevant link changes and diagnostics as applicable. They MUST omit unrelated tasks and journal entries. Waiting and errors MUST be distinguishable from success. Guest document responses remain unchanged.
+
+#### Scenario: Small write on a large board
+
+- **WHEN** a heartbeat or comment is repeated on an equivalent fixture with extensive unrelated history
+- **THEN** the result contains no unrelated history and its size is independent of that history
+
+#### Scenario: Lock tool caller
+
+- **WHEN** an active worker calls `kanban_acquire_lock` with a resource and verified ancestor
+- **THEN** the plugin forwards the caller to the acquisition endpoint and distinguishes a grant from a wait or refusal
+

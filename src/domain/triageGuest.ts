@@ -35,7 +35,7 @@ const SPECIFY_INSTRUCTIONS: readonly string[] = [
 ];
 
 const DECOMPOSE_INSTRUCTIONS: readonly string[] = [
-  'You split a task into child tasks for a Kanban board, or confirm that it is already a single piece of work.',
+  'You split a task into child tasks for a Kanban board, or confirm that it is already a single piece of work. If the card returned after a block, use the prior reason and results. Do not recreate the same blocked work under another title. Do not create a dummy child just to leave Triage.',
   '',
   'Definitions:',
   '- A parent card cannot be finished until all of its children are finished.',

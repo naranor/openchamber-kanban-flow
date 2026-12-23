@@ -12,8 +12,9 @@ import type {
   BoardState,
   TaskCard,
 } from '../domain/index.ts';
+import { classifyTurnUnavailability } from './machineUnavailability.ts';
 
-export const TRIAGE_AGENT_ENDED_REASON = 'Triage agent ended without decompose';
+export const TRIAGE_AGENT_ENDED_REASON = 'Triage agent ended without a decision';
 export const EMPTY_REPLY_REASON = 'Agent finished its turn with an empty reply';
 export const TURN_FAILED_REASON = 'Agent turn failed';
 export const TURN_FAILED_PREFIX = 'Agent turn failed: ';
@@ -46,8 +47,9 @@ export type SessionEventPlan =
   | { readonly kind: 'ignore-logged'; readonly message: string }
   | { readonly kind: 'await-input'; readonly awaitingInput: AwaitingInputKind }
   | { readonly kind: 'review'; readonly summary: string }
-  | { readonly kind: 'block'; readonly reason: string }
-  | { readonly kind: 'triage-retry'; readonly reason: string };
+  | { readonly kind: 'block'; readonly reason: string; readonly blockType?: BlockType }
+  | { readonly kind: 'triage-retry'; readonly reason: string }
+  | { readonly kind: 'triage-settled'; readonly reason: string };
 
 export interface RunningCardMatch {
   readonly entry: BoardCatalogEntry;
@@ -118,12 +120,15 @@ export function planSessionEvent(
   card: TaskCard,
 ): SessionEventPlan {
   const content: unknown = event.content;
+  if (event.event.type === 'turn-failed' && classifyTurnUnavailability(content) !== undefined) {
+    return { kind: 'block', reason: failedReason(content), blockType: 'capability' };
+  }
   if (card.columnId === 'triage') {
     if (event.event.type === 'turn-failed') {
       return { kind: 'triage-retry', reason: failedReason(content) };
     }
     if (event.event.type === 'turn-finished') {
-      return { kind: 'triage-retry', reason: TRIAGE_AGENT_ENDED_REASON };
+      return { kind: 'triage-settled', reason: TRIAGE_AGENT_ENDED_REASON };
     }
   }
   const awaitingInput = AWAITING_INPUT_BY_EVENT[event.event.type];
@@ -159,9 +164,15 @@ export function commandForPlan(
   if (plan.kind === 'review') {
     return { type: 'requestReview', input: { id: cardId, summary: plan.summary, nowIso } };
   }
+  const blockType = plan.kind === 'block' ? (plan.blockType ?? AUTO_BLOCK_TYPE) : AUTO_BLOCK_TYPE;
   return {
     type: 'blockCard',
-    input: { id: cardId, reason: plan.reason, blockType: AUTO_BLOCK_TYPE, nowIso },
+    input: {
+      id: cardId,
+      reason: plan.reason,
+      blockType,
+      nowIso,
+    },
   };
 }
 

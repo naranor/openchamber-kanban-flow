@@ -147,6 +147,7 @@ describe('kanban board service', () => {
       description: '',
       status: 'todo',
       comments: [],
+      parentIds: ['done-p', 'open-p'],
       parents: [
         {
           id: 'done-p',

@@ -1,15 +1,18 @@
 import {
   BOARD_COLUMNS,
   type BoardState,
-  type TaskCard,
   cardHasOpenRunAttempt,
   cloneGraphIdempotencyKeys,
   cloneIdempotencyKeys,
+  type TaskCard,
   withGraphIdempotencyKeys,
   withIdempotencyKeys,
 } from './board.ts';
 import { asEventDrafts, renumberEventSeqs } from './eventSeq.ts';
 import type { BoardCommandResult, BoardEvent, BoardEventDraft } from './events.ts';
+import { remapDeliveredSeqs } from './recovery.ts';
+import { assertOwnerDeleteAllowed, settleResourceLocks } from './resourceLocks.ts';
+import { assertWorktreeBindingsIntact } from './rootWorktree.ts';
 
 export interface DeleteCardInput {
   readonly id: string;
@@ -133,6 +136,9 @@ export function deleteCard(
     // Running deletion closes any open attempt as abandoned without summary (task removed next).
     void existing;
   }
+  assertOwnerDeleteAllowed(board, deletedId);
+  const previewTasks = board.tasks.filter((task) => task.id !== deletedId);
+  assertWorktreeBindingsIntact(board, { tasks: previewTasks });
 
   const tasks = board.tasks
     .filter((task) => task.id !== deletedId)
@@ -164,8 +170,25 @@ export function deleteCard(
       }
     }
   }
+  const remainingReceipts = board.repairReceipts?.filter(
+    (receipt) =>
+      receipt.cardId !== deletedId &&
+      !receipt.createdIds.includes(deletedId) &&
+      receipt.observed.every((row) => row.cardId !== deletedId),
+  );
+  const { repairReceipts: _priorReceipts, ...boardWithoutReceipts } = board;
   const nextBoard: BoardState = withGraphIdempotencyKeys(
-    withIdempotencyKeys({ ...board, columns: BOARD_COLUMNS, tasks }, remainingKeys),
+    withIdempotencyKeys(
+      {
+        ...boardWithoutReceipts,
+        columns: BOARD_COLUMNS,
+        tasks,
+        ...(remainingReceipts === undefined || remainingReceipts.length === 0
+          ? {}
+          : { repairReceipts: remainingReceipts }),
+      },
+      remainingKeys,
+    ),
     remainingGraph,
   );
 
@@ -197,7 +220,20 @@ export function deleteCard(
     }
   }
 
-  return { board: nextBoard, events: fullJournal };
+  const remappedSeqs = remapDeliveredSeqs(events, fullJournal, board.originDeliveredSeqs);
+  const boardWithSeqs: BoardState =
+    remappedSeqs === undefined
+      ? omitOriginDeliveredSeqs(nextBoard)
+      : { ...nextBoard, originDeliveredSeqs: remappedSeqs };
+  return { board: settleResourceLocks(boardWithSeqs, input.nowIso), events: fullJournal };
+}
+
+function omitOriginDeliveredSeqs(board: BoardState): BoardState {
+  if (board.originDeliveredSeqs === undefined) {
+    return board;
+  }
+  const { originDeliveredSeqs: _dropped, ...rest } = board;
+  return rest;
 }
 
 // Among selected ids, delete children before parents so a bulk selection cannot leave a

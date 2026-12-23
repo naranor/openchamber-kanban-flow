@@ -55,6 +55,30 @@ describe('session role', () => {
       'Worker cannot unblock a card',
     );
   });
+
+  test('one attached triage session is triage, not an orchestrator', () => {
+    const triage = seedCard('plan', 'triage', 'Plan', undefined, 'proj', undefined, 'triage-1');
+    expect(classifySessionRole(catalog([entry('live', [triage])]), 'triage-1')).toEqual({
+      kind: 'triage',
+      boardSlug: 'live',
+      cardId: 'plan',
+    });
+  });
+
+  test('mixed worker and triage assignment is ambiguous', () => {
+    const running = seedCard('own', 'running', 'Own', undefined, 'proj', undefined, 'sess');
+    const triage = seedCard('plan', 'triage', 'Plan', undefined, 'proj', undefined, 'sess');
+    expect(
+      classifySessionRole(catalog([entry('live', [running]), entry('other', [triage])]), 'sess'),
+    ).toEqual({ kind: 'ambiguous' });
+  });
+
+  test('a detached triage claim is not a triage role', () => {
+    const closed = seedCard('plan', 'triage', 'Plan', undefined, 'proj');
+    expect(classifySessionRole(catalog([entry('live', [closed])]), 'triage-1')).toEqual({
+      kind: 'orchestrator',
+    });
+  });
 });
 
 describe('agent ask policy', () => {
@@ -128,6 +152,6 @@ describe('blocked idle reasons', () => {
     ]);
     expect(reasons.reasons[2]?.message).toBe('Blocked needs input: question');
     expect(reasons.reasons[3]?.message).toBe('Blocked on a dependency');
-    expect(reasons.reasons[4]?.message).toBe('Blocked on capability');
+    expect(reasons.reasons[4]?.message).toBe('Blocked on capability: tool');
   });
 });

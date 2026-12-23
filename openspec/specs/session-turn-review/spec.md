@@ -186,61 +186,71 @@ For a matched card after nudges are exhausted (or when a terminal tool already m
 
 ### Requirement: turn-failed moves the card to Blocked
 
-For a matched running card, when session control is present the service MUST first send a recovery nudge up to `board.nudgeMaxAttempts` (default `5`) across failures on the open attempt. When session control is absent, no nudge is sent. Only after the nudge budget is exhausted, or when no nudge is sent, MUST the failure count as one unified dispatch failure per `board-dispatcher`. When `dispatchFailureLimit` is unset, the service MUST then apply `blockCard` with `blockType: 'needs_input'` and MUST leave `dispatchFailureCount` omitted. When the limit is set and the incremented count is still below the limit, the service MUST return the card to `ready`, close the open attempt as `abandoned` without a summary, omit `assigneeSessionId`, store the count, best-effort stop the session, and enqueue a claim pass, and MUST NOT `blockCard`. When the incremented count is greater than or equal to the limit, the service MUST `blockCard` with `blockType: 'needs_input'` and the reason below, and MUST omit `assigneeSessionId`.
+For a matched Running attempt, the service MUST distinguish explicit provider quota exhaustion and transport or infrastructure unavailability from a human question, permission request or ordinary turn failure. Preserve the original diagnostic and machine cause. Recognized unavailable conditions MUST stop further prompts for that attempt, close it once and park the card as `capability` without inventing `awaitingInput`, requesting review or starting decomposition. Unrelated activity or a timer tick is not evidence of recovery. Real permission and question events retain their existing session-resume path.
 
-When applying the block, when `content.error` is an object with string `type` and `message`, `reason` MUST be `Agent turn failed: ` followed by the non-blank trimmed values of `type` and `message` joined with `: `; when both are blank, or when `content` or `content.error` is absent or malformed, `reason` MUST equal the exported constant `TURN_FAILED_REASON`, whose text is `Agent turn failed`. `turn-failed` MUST NOT branch on open parents. A plan MUST NEVER produce a blank `reason` or `summary`. No truncation is applied to `error.message`. Leave-running MUST omit `assigneeSessionId`. There is no retryable-error classification: every failure consumes the same nudge budget. A `turn-failed` that is still inside the nudge budget MUST NOT increment `dispatchFailureCount`.
+For other failed turns use the existing configured recovery nudge policy when session control is present. A sent nudge MUST NOT increment `dispatchFailureCount`. When no nudge is sent or the configured budget is exhausted, apply unified failure accounting once. Below a configured limit, close the open attempt as abandoned without summary, detach, best-effort stop the session, return to Ready subject to the active gates and wake the dispatcher. At the configured threshold or with no limit, block with the machine failure diagnostic and no active session. With no limit the count MUST remain omitted.
 
-A `running` card whose session never delivers this event because the host reports the session gone is reclaimed by the poller and service start per `board-dispatcher`, not by this route.
+The failure reason MUST be `Agent turn failed: ` followed by the non-blank trimmed error type and message joined with `: `. Preserve the full message. If neither is usable, use `TURN_FAILED_REASON` (`Agent turn failed`). Parent status MUST NOT affect handling. A missing session with no terminal event remains the responsibility of orphan reconciliation.
+
+#### Scenario: Quota exhausted
+
+- **WHEN** a confirmed provider quota error arrives for a Running attempt
+- **THEN** it is recorded as a quota failure, not a human question, and the board does not send recovery prompts against the same unavailable provider
+
+#### Scenario: Transport failure
+
+- **WHEN** the provider reports transport unavailability
+- **THEN** the diagnostic is preserved, the card is Blocked and no child or permission request is created
 
 #### Scenario: Failed turn blocks with type and message
 
-- **WHEN** `dispatchFailureLimit` is unset and a `running` card receives `turn-failed` with `error: { type: 'ProviderError', message: 'rate limited' }` after the recovery nudge budget is exhausted
-- **THEN** the card is in `blocked` with `blockType: 'needs_input'` and `blockReason: 'Agent turn failed: ProviderError: rate limited'` and `dispatchFailureCount` is omitted
+- **WHEN** an ordinary failure has type `Error`, message `build failed`, no nudge and no limit
+- **THEN** the card parks with `Agent turn failed: Error: build failed`
 
 #### Scenario: Blank message keeps only the type
 
-- **WHEN** `dispatchFailureLimit` is unset and `turn-failed` carries `error: { type: 'Abort', message: '  ' }` after the recovery nudge budget is exhausted
-- **THEN** `blockReason` equals `Agent turn failed: Abort`
-
-#### Scenario: Blank type keeps only the message
-
-- **WHEN** `dispatchFailureLimit` is unset and `turn-failed` carries `error: { type: ' ', message: 'x' }` after the recovery nudge budget is exhausted
-- **THEN** `blockReason` equals `Agent turn failed: x`
-
-#### Scenario: Missing or malformed error uses the constant text
-
-- **WHEN** `dispatchFailureLimit` is unset and `turn-failed` arrives with no usable error fields after the recovery nudge budget is exhausted
-- **THEN** `blockReason` equals `Agent turn failed`
+- **WHEN** the message contains whitespace and a usable type exists at park
+- **THEN** only the trimmed type follows the failure prefix
 
 #### Scenario: Failed turn with open parents still blocks with the failure text
 
-- **WHEN** `dispatchFailureLimit` is unset and a `running` card with an open direct parent receives `turn-failed` with `error: { type: 'E', message: 'm' }` after the recovery nudge budget is exhausted
-- **THEN** the card is in `blocked` with `blockReason: 'Agent turn failed: E: m'`
+- **WHEN** a failed worker with an open parent must park
+- **THEN** the original diagnostic is retained regardless of parent state
 
 #### Scenario: Recovery nudge before first block
 
-- **WHEN** a `running` card with `nudgeMaxAttempts: 5` and zero prior recovery nudges on the attempt receives `turn-failed`
-- **THEN** the service sends one recovery nudge, the card stays `running`, and `blockCard` is not applied yet and `dispatchFailureCount` stays omitted
+- **WHEN** an ordinary failure qualifies for a configured recovery nudge
+- **THEN** the nudge is sent on the open attempt without counting another dispatch failure
+
+#### Scenario: Missing or malformed error uses the constant text
+
+- **WHEN** an unhandled failure has no usable error fields, no applicable nudge and no configured failure limit
+- **THEN** the card is Blocked with `Agent turn failed`, no fabricated question, no failure count and no attached session
+
+#### Scenario: Blank type keeps only the message
+
+- **WHEN** only a non-blank message is available and the attempt parks
+- **THEN** the diagnostic contains the prefix and the trimmed message without an empty type separator
 
 #### Scenario: Failed turn after nudge budget blocks with type and message
 
-- **WHEN** `dispatchFailureLimit` is unset, nudge budget is exhausted, and a `running` card receives `turn-failed` with `error: { type: 'ProviderError', message: 'rate limited' }`
-- **THEN** the card is in `blocked` with `blockType: 'needs_input'`, `blockReason: 'Agent turn failed: ProviderError: rate limited'`, and `assigneeSessionId` omitted
+- **WHEN** a typed ordinary failure exhausts the configured nudges and must park
+- **THEN** the diagnostic includes both the type and full message without sending another nudge
 
 #### Scenario: Missing or malformed error uses the constant text after budget
 
-- **WHEN** `dispatchFailureLimit` is unset, nudge budget is exhausted, and `turn-failed` arrives with no usable error fields
-- **THEN** `blockReason` equals `Agent turn failed`
+- **WHEN** no usable diagnostic is available at park after configured nudges
+- **THEN** the block reason is `TURN_FAILED_REASON`
 
 #### Scenario: Under the limit the card returns to ready
 
-- **WHEN** `dispatchFailureLimit` is 2, session control is absent, and the first `turn-failed` arrives with `error: { type: 'ProviderError', message: 'rate limited' }`
-- **THEN** the card is `ready` with `dispatchFailureCount` 1, `assigneeSessionId` omitted, and `blockReason` absent
+- **WHEN** an ordinary failure counts below the configured limit and the card remains eligible
+- **THEN** the abandoned attempt closes, the worker detaches and the card returns to Ready
 
 #### Scenario: The next failure reaches blocked without an unblock
 
-- **WHEN** the card from the previous scenario is claimed again and a second `turn-failed` arrives with the same error and no unblock call
-- **THEN** the card is `blocked` with `blockReason: 'Agent turn failed: ProviderError: rate limited'`
+- **WHEN** a subsequent ordinary failure reaches the configured limit
+- **THEN** the card parks in Blocked with the last reason and no intervening unblock is required
 
 ### Requirement: One write, one emit, session pin kept
 
@@ -288,3 +298,12 @@ When the only match is a `review` card whose `assigneeSessionId` is the event se
 
 - **WHEN** that card has `lastTurnFinishedAtIso` set, `waitingInputPollSeconds` is set, and the poller reads `sessions.status` as `idle` for `rev-1`
 - **THEN** `assigneeSessionId` is omitted, `lastTurnFinishedAtIso` is omitted, and the session is stopped
+
+### Requirement: Late terminal events cannot settle replacement work
+
+The service MUST match terminal events to the current session and attempt before modifying a card.
+
+#### Scenario: A former session ends after contention
+
+- **WHEN** the former worker sends a terminal event after the card started waiting for a resource
+- **THEN** the event cannot request review, block the card again, or clear the resource wait

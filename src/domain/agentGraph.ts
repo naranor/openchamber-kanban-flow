@@ -9,6 +9,7 @@ import {
   createCard,
   withGraphIdempotencyKeys,
 } from './board.ts';
+import { assertWorktreeRequest } from './rootWorktree.ts';
 
 export interface GraphNodeInput {
   readonly tempId: string;
@@ -18,6 +19,7 @@ export interface GraphNodeInput {
   readonly priority?: number | null;
   readonly assigneeProjectId?: string | null;
   readonly parentTempIds?: readonly string[];
+  readonly worktree?: true;
 }
 
 export interface CreateCardGraphInput {
@@ -135,6 +137,9 @@ export function createCardGraph(board: BoardState, input: CreateCardGraphInput):
       throw new Error(`Unknown column: ${String(node.columnId)}`);
     }
     storedPriority(node.priority);
+    if ('worktree' in node) {
+      assertWorktreeRequest(node.worktree);
+    }
     assertAgentCreateColumn(
       node.columnId,
       resolveAgentAssigneeProject(board, node.columnId, node.assigneeProjectId),
@@ -190,6 +195,7 @@ export function createCardGraph(board: BoardState, input: CreateCardGraphInput):
       ...('description' in node ? { description: node.description ?? '' } : {}),
       ...(priority === undefined ? {} : { priority }),
       ...('assigneeProjectId' in node ? { assigneeProjectId: node.assigneeProjectId } : {}),
+      ...(node.worktree === true ? { worktree: true as const } : {}),
     });
     const resolved = (node.parentTempIds ?? []).map((parentRef) => {
       const asTemp = cardIdByTemp.get(parentRef);
