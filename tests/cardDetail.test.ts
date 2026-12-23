@@ -741,4 +741,42 @@ describe('triage detail section', () => {
     cardNode(root, 'todo-card').click();
     expect(panelHas(root, 'section.card-triage')).toBe(false);
   });
+
+  test('Specify does not hold Escape or card press', async () => {
+    const { root } = await mountWith([
+      seedCard('triage-card', 'triage', 'In triage', undefined, 'p1'),
+      seedCard('todo-card', 'todo', 'In todo'),
+    ]);
+    cardNode(root, 'triage-card').click();
+    panelButton(root, 'Specify').click();
+    keydown(root, 'Escape');
+    await settle();
+    expect(panel(root)).toBeNull();
+    cardNode(root, 'todo-card').click();
+    expect(panelHas(root, 'section.card-triage')).toBe(false);
+    expect(panel(root)).not.toBeNull();
+  });
+
+  test('in-flight triage disables only that card buttons and shows triageAgentError', async () => {
+    const { root } = await mountWith([
+      {
+        ...seedCard('busy-card', 'triage', 'Busy', undefined, 'p1'),
+        triageAgentPending: true,
+      },
+      {
+        ...seedCard('error-card', 'triage', 'Error', undefined, 'p1'),
+        triageAgentError: 'start failed',
+      },
+    ]);
+    cardNode(root, 'busy-card').click();
+    const busyButtons = [...root.querySelectorAll<HTMLButtonElement>('section.card-triage button')];
+    expect(busyButtons.every((button) => button.disabled)).toBe(true);
+    panelButton(root, 'Close').click();
+    cardNode(root, 'error-card').click();
+    const errorButtons = [
+      ...root.querySelectorAll<HTMLButtonElement>('section.card-triage button'),
+    ];
+    expect(errorButtons.every((button) => button.disabled)).toBe(false);
+    expect(root.querySelector('.card-triage-error')?.textContent).toBe('start failed');
+  });
 });

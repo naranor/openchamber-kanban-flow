@@ -250,7 +250,6 @@ interface DetailState {
   nameError: string | undefined;
   nameBusy: boolean;
   blockBusy: boolean;
-  triageBusy: boolean;
   triageError: string | undefined;
   triageNotice: string | undefined;
   scheduleBusy: boolean;
@@ -716,9 +715,6 @@ export class SurfaceRenderer {
     if (event.key !== ESCAPE_KEY || event.defaultPrevented) {
       return;
     }
-    if (this.detail?.triageBusy === true) {
-      return;
-    }
     if (event.target instanceof Node && this.filterView?.section.contains(event.target) === true) {
       return;
     }
@@ -904,7 +900,6 @@ export class SurfaceRenderer {
     }
     detail.triageNotice = notice;
     detail.triageError = undefined;
-    detail.triageBusy = false;
     if (this.state !== undefined) {
       this.paint();
     }
@@ -2779,7 +2774,6 @@ export class SurfaceRenderer {
       mountButton(actions, {
         label: 'Edit',
         variant: 'default',
-        disabled: detail.triageBusy,
         onClick: () => this.beginEdit(),
       }),
     );
@@ -3735,17 +3729,18 @@ export class SurfaceRenderer {
     section.className = 'card-triage';
     panel.append(section);
     const row = divWithClass('card-triage-row', section);
+    const triageLocked = card.triageAgentPending === true || card.assigneeSessionId !== undefined;
     this.handles.push(
       mountButton(row, {
         label: 'Specify',
-        disabled: detail.triageBusy,
+        disabled: triageLocked,
         onClick: () => this.submitTriageSpecify(card.id),
       }),
     );
     this.handles.push(
       mountButton(row, {
         label: 'Decompose',
-        disabled: detail.triageBusy,
+        disabled: triageLocked,
         onClick: () => this.submitTriageDecompose(card.id),
       }),
     );
@@ -3764,26 +3759,17 @@ export class SurfaceRenderer {
     if (handlers === undefined || detail === null || detail.cardId !== cardId) {
       return;
     }
-    detail.triageBusy = true;
     detail.triageError = undefined;
     detail.triageNotice = undefined;
     this.paint();
     const detailId = detail.detailId;
     handlers.onTriageSpecify(cardId).then(
-      () => {
-        const open = this.detail;
-        if (open === null || open.detailId !== detailId) {
-          return;
-        }
-        open.triageBusy = false;
-        this.paint();
-      },
+      () => undefined,
       (reason: unknown) => {
         const open = this.detail;
         if (open === null || open.detailId !== detailId) {
           return;
         }
-        open.triageBusy = false;
         open.triageError = messageOf(reason);
         this.paint();
       },
@@ -3796,26 +3782,17 @@ export class SurfaceRenderer {
     if (handlers === undefined || detail === null || detail.cardId !== cardId) {
       return;
     }
-    detail.triageBusy = true;
     detail.triageError = undefined;
     detail.triageNotice = undefined;
     this.paint();
     const detailId = detail.detailId;
     handlers.onTriageDecompose(cardId).then(
-      () => {
-        const open = this.detail;
-        if (open === null || open.detailId !== detailId) {
-          return;
-        }
-        open.triageBusy = false;
-        this.paint();
-      },
+      () => undefined,
       (reason: unknown) => {
         const open = this.detail;
         if (open === null || open.detailId !== detailId) {
           return;
         }
-        open.triageBusy = false;
         open.triageError = messageOf(reason);
         this.paint();
       },
@@ -3824,7 +3801,6 @@ export class SurfaceRenderer {
 
   private holdsDrafts(state: BoardState, detail: DetailState): boolean {
     return (
-      detail.triageBusy ||
       detail.scheduleBusy ||
       detail.attachmentBusy ||
       detail.assigneeBusy !== null ||
@@ -4539,7 +4515,6 @@ export class SurfaceRenderer {
       nameError: undefined,
       nameBusy: false,
       blockBusy: false,
-      triageBusy: false,
       triageError: undefined,
       triageNotice: undefined,
       scheduleBusy: false,
