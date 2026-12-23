@@ -374,7 +374,7 @@ describe('card event timeline DOM, summaries, ordering, cache recovery, and mult
         'Unassigned from p1',
         'Assigned to p1',
         'Commented by Ann',
-        'Moved from To Do to Done',
+        'Moved from Ready to Done',
         'Run ended (completed): Completed',
         'Completed: Completed',
         'Unlinked parent "Parent" (p)',

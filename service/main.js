@@ -1605,6 +1605,28 @@ function joinParentIfChildrenClosed(tasks, parentId, nowIso) {
 function unfinishedDirectChildren(board, cardId) {
   return childCardsOf(board, cardId).filter((child) => !isClosedColumn(child.columnId));
 }
+function settleReadyPlacement(board, nowIso) {
+  let changed = false;
+  const tasks = board.tasks.map((card) => {
+    if (card.columnId !== "ready" && card.columnId !== "todo") {
+      return card;
+    }
+    const meetsReady = unfinishedDirectChildren(board, card.id).length === 0 && card.resourceWait === undefined;
+    if (card.columnId === "ready" && !meetsReady) {
+      changed = true;
+      return { ...card, columnId: "todo", updatedAtIso: nowIso };
+    }
+    if (card.columnId === "todo" && meetsReady) {
+      changed = true;
+      return { ...card, columnId: "ready", updatedAtIso: nowIso };
+    }
+    return card;
+  });
+  if (!changed) {
+    return board;
+  }
+  return { ...board, columns: BOARD_COLUMNS, tasks };
+}
 function cardHasActiveError(card) {
   return card.columnId === "blocked" && (card.blockType !== undefined || card.blockReason !== undefined);
 }
@@ -1679,15 +1701,13 @@ function leaveTriageToTodo(board, input) {
   if (card.columnId !== "triage") {
     throw new Error(`Card is not in triage: ${input.id}`);
   }
-  if (card.triageSpecified !== true) {
-    throw new Error("Card requires triage");
-  }
   const moved = moveCardInternal(board, { id: input.id, columnId: "todo", nowIso: input.nowIso }, false, { enforcePlacement: false });
-  return {
+  const cleared = {
     ...moved,
     columns: BOARD_COLUMNS,
     tasks: moved.tasks.map((task) => task.id === input.id ? { ...withoutTriageAgent(task), triageClaimDisposition: "settled" } : task)
   };
+  return settleReadyPlacement(cleared, input.nowIso);
 }
 function withoutReviewAgent(card) {
   const {
@@ -2083,12 +2103,7 @@ function unblockCard(board, input) {
   if (input.nowIso.trim() === "") {
     throw new Error("Timestamp is required");
   }
-  let destination = card.blockedFromReview === true ? "review" : "ready";
-  if (card.triageSpecified !== true) {
-    destination = "triage";
-  } else if (destination === "ready" && unfinishedDirectChildren(board, card.id).length > 0) {
-    destination = "todo";
-  }
+  const destination = "triage";
   const moved = moveCardInternal(board, { id: input.id, columnId: destination, nowIso: input.nowIso }, false);
   return {
     ...moved,
@@ -4012,7 +4027,7 @@ function settleResourceLocks(board, nowIso) {
     }
     const cleared = withoutWait(task);
     const unfinished = board.tasks.filter((child) => (child.parentIds?.includes(task.id) ?? false) && cardIsActive(child));
-    if (cleared.columnId === "todo" && cleared.triageSpecified === true && unfinished.length === 0) {
+    if (cleared.columnId === "todo" && unfinished.length === 0) {
       return { ...cleared, columnId: "ready", updatedAtIso: nowIso };
     }
     return { ...cleared, updatedAtIso: nowIso };
@@ -4180,7 +4195,10 @@ function deleteCard(board, events, input) {
   }
   const remappedSeqs = remapDeliveredSeqs(events, fullJournal, board.originDeliveredSeqs);
   const boardWithSeqs = remappedSeqs === undefined ? omitOriginDeliveredSeqs(nextBoard) : { ...nextBoard, originDeliveredSeqs: remappedSeqs };
-  return { board: settleResourceLocks(boardWithSeqs, input.nowIso), events: fullJournal };
+  return {
+    board: settleReadyPlacement(settleResourceLocks(boardWithSeqs, input.nowIso), input.nowIso),
+    events: fullJournal
+  };
 }
 function omitOriginDeliveredSeqs(board) {
   if (board.originDeliveredSeqs === undefined) {
@@ -4859,7 +4877,14 @@ function applyBoardCommand(board, command, priorEventCount = 0, priorEvents) {
   if (nowIso === undefined) {
     return result;
   }
-  return { ...result, board: settleResourceLocks(result.board, nowIso) };
+  const locked = settleResourceLocks(result.board, nowIso);
+  if (locked === board && result.events.length === 0) {
+    return result;
+  }
+  return {
+    ...result,
+    board: settleReadyPlacement(locked, nowIso)
+  };
 }
 function applyBoardCommandBody(board, command, priorEventCount = 0, priorEvents) {
   switch (command.type) {
@@ -9578,17 +9603,6 @@ function expandDecomposeTriageCard(board, cardId, parent, children, links, nowIs
       input: { id: childId, childIds: directChildIds, nowIso }
     });
   }
-  for (let index = 0;index < createdChildIds.length; index += 1) {
-    const childId = createdChildIds[index];
-    const parentsAnotherChild = links.some((link) => link.parentChildIndex === index);
-    if (parentsAnotherChild || childId === undefined) {
-      continue;
-    }
-    commands.push({
-      type: "moveCard",
-      input: { id: childId, columnId: "ready", nowIso }
-    });
-  }
   commands.push({
     type: "recordTriageSpecified",
     input: { id: cardId, nowIso }
@@ -9660,9 +9674,6 @@ function expandRepairTriageCard(board, cardId, brief, evidence, remove, add, chi
       nowIso
     }
   });
-  if (card.triageSpecified !== true) {
-    commands.push({ type: "recordTriageSpecified", input: { id: cardId, nowIso } });
-  }
   commands.push({ type: "leaveTriageToTodo", input: { id: cardId, nowIso } });
   const afterLeave = applyBoardCommandChain(board, commands, 0).board;
   return [...commands, ...promoteRepairedCardIfClear(afterLeave, cardId, nowIso)];

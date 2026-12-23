@@ -323,6 +323,8 @@ describe('kanban-18 board dispatcher service', () => {
     expect(claimed?.assigneeSessionId).toBe('sess-1');
     expect(claimed?.dispatchFailureCount).toBe(2);
     expect(claimed?.runAttempts?.some((attempt) => attempt.endedAtIso === undefined)).toBe(true);
+    expect(board.tasks.find((task) => task.id === 'future')?.columnId).toBe('ready');
+    expect(board.tasks.find((task) => task.id === 'no-project')?.columnId).toBe('ready');
 
     const show = await app.handle({
       method: 'GET',
@@ -855,8 +857,9 @@ describe('kanban-18 board dispatcher service', () => {
       headers: auth,
     });
     const board = (doc.body as { board: BoardState }).board;
-    expect(board.tasks.find((task) => task.id === 'leaf')?.columnId).toBe('running');
-    expect(starts.some((start) => start.title === 'Leaf')).toBe(true);
+    expect(board.tasks.find((task) => task.id === 'leaf')?.columnId).toBe('triage');
+    expect(starts).toHaveLength(1);
+    expect(starts[0]?.title).toBe('Leaf');
   });
 
   test('explicit quota or host unavailability on start parks capability', async () => {

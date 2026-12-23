@@ -60,7 +60,7 @@ describe('triage domain', () => {
       4,
     );
     expect(result.events.map((event) => event.seq)).toEqual([5, 6, 7]);
-    expect(result.board.tasks[0]?.columnId).toBe('todo');
+    expect(result.board.tasks[0]?.columnId).toBe('ready');
   });
 
   test('setTriageDecomposedMarker sets marker without events', () => {

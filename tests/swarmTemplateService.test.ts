@@ -143,8 +143,8 @@ describe('swarm template service', () => {
     }
     expect(root.columnId).toBe('done');
     expect(root.description).toBe('Shared plan');
-    expect(worker1.columnId).toBe('ready');
-    expect(worker2.columnId).toBe('ready');
+    expect(worker1.columnId).toBe('todo');
+    expect(worker2.columnId).toBe('todo');
     expect(worker1.parentIds).toEqual([root.id]);
     expect(worker2.parentIds).toEqual([root.id]);
     expect(worker1.goal).toBeUndefined();
@@ -153,7 +153,7 @@ describe('swarm template service', () => {
     expect(verifier.parentIds).toEqual([worker1.id, worker2.id]);
     expect(verifier.assigneeProjectId).toBe('proj-v');
     expect(openParentsOf(board, verifier.id).length).toBeGreaterThan(0);
-    expect(assembler.columnId).toBe('todo');
+    expect(assembler.columnId).toBe('ready');
     expect(assembler.parentIds).toEqual([verifier.id]);
     expect(body.events.some((event) => event.kind === 'card.swarm_template_applied')).toBe(true);
     expect(before).not.toEqual([...memory.files.values()][0]);

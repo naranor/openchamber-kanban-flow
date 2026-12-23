@@ -264,11 +264,7 @@ export function settleResourceLocks(board: BoardState, nowIso: string): BoardSta
     const unfinished = board.tasks.filter(
       (child) => (child.parentIds?.includes(task.id) ?? false) && cardIsActive(child),
     );
-    if (
-      cleared.columnId === 'todo' &&
-      cleared.triageSpecified === true &&
-      unfinished.length === 0
-    ) {
+    if (cleared.columnId === 'todo' && unfinished.length === 0) {
       return { ...cleared, columnId: 'ready' as const, updatedAtIso: nowIso };
     }
     return { ...cleared, updatedAtIso: nowIso };

@@ -893,7 +893,7 @@ describe('board filters interactive async lifecycle', () => {
     createBtn?.click();
     await settle();
     expect(mounted.root.querySelectorAll('.board-card-form')).toHaveLength(0);
-    expect(cardIds(mounted.root, 'todo')).toEqual(['a']);
+    expect(cardIds(mounted.root, 'ready')).toEqual(['a']);
     const savedAfterCreate = deserializeBoardState(fake.store.get(BOARD_STORAGE_KEY));
     expect(savedAfterCreate.filters).toEqual({ assigneeProjectId: 'p1' });
     expect(savedAfterCreate.tasks.map((task: TaskCard) => task.title)).toContain('Excluded');
