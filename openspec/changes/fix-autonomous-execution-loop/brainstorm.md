@@ -72,5 +72,5 @@ Rewording the original task, rechecking the same missing inputs, or copying the 
 ## Open Questions
 
 - How can the existing protocol distinguish new evidence about a block from redelivery, and which duplicates can the service detect without interpreting prose?
-- How should a card with several roots select a shared worktree? How should ownership be reconciled when a parent is cancelled or archived without reaching Done?
-- Which available source can confirm background completion or infrastructure recovery after the agent stops running?
+- A child should normally stay under one first-level tree. If parents have different worktrees, start in the first parent's copy and expose the other paths. Ownership of a lock still ends when the owning group has no remaining active card.
+- For now the existing session turn, idle and gone-session mechanism is enough; a separate background-run tracker is deferred.

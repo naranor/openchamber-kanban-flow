@@ -1,19 +1,19 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  ORCHESTRATOR_PROTOCOL,
   buildSessionStartPrompt,
   createCard,
   createCardGraph,
   createEmptyBoard,
   editCardFields,
   linkCardParent,
+  ORCHESTRATOR_PROTOCOL,
 } from '../src/domain/index.ts';
 import { projectCatalogBody } from '../src/host/projectCatalogBody.ts';
 import { ORCHESTRATOR_PROTOCOL as PLUGIN_PROTOCOL } from '../src/plugin/intakeTools.ts';
-import { loadPluginTools, requireTool } from './pluginTools.ts';
 import { createServiceApp } from '../src/service/app.ts';
 import { createUnavailablePrCompletionChecksPort } from '../src/service/prCompletionChecks.ts';
 import { serializeBoardState } from '../src/store/index.ts';
+import { loadPluginTools, requireTool } from './pluginTools.ts';
 
 const NOW = '2026-12-16T00:00:00.000Z';
 
@@ -87,6 +87,8 @@ describe('agent intake graph', () => {
     expect(prompt).toContain(
       'Follow-up work is a new card via kanban_create or kanban_create_graph.',
     );
+    expect(prompt).toContain('kanban_acquire_lock');
+    expect(prompt).not.toContain('Orchestrator protocol:');
   });
 
   test('agent create keeps ready and rejects running, done, review, and ready without a project', () => {

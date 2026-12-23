@@ -7,16 +7,15 @@ Overnight, 28 decompositions of previously blocked tasks produced 81 cards. Tria
 - Keep Blocked → Triage. Give the agent access to history, block reasons, orchestrator decisions, and relevant cards on the board. Replace mandatory splitting with the [Triage prompt](triage-prompt.md).
 - Allow Triage to finish by correcting the original brief or links without creating children, even on a previously decomposed card. Preserve history and results. Create only genuinely missing, independent work. If the obstacle cannot be removed, return the card to Blocked without restarting it on the same notification.
 - Repair the graph atomically. The consumer waits in To Do for its producers, regardless of how the links were created. The Ready rule remains unchanged: all direct children must be Done or Archived. Children do not wait for their parent. Do not add `dependsOn`, another column, or orchestrator commands for replanning.
-- Share the root task's worktree with its descendants. Allow an agent to request a resource lock on behalf of a parent. Competing work waits in To Do without occupying a worker slot. Ownership survives restarts and ends when the owning group has no remaining active card, including after Done, archive, or deletion of the last member. Do not infer exclusivity from the task type.
-- Distinguish provider failures, quota exhaustion, and requests for human input. Match background results to the specific run. Return confirmations, created IDs, and errors to agents instead of the full board state.
+- Let the orchestrator request a separate worktree when creating a card, and share that copy with descendants. If parents have different worktrees, start in the first parent's copy and expose the other paths. Allow an agent to request a resource lock on behalf of a parent. Competing work waits in To Do without occupying a worker slot. Ownership survives restarts and ends when the owning group has no remaining active card, including after Done, archive, or deletion of the last member. Do not infer exclusivity from the task type.
+- Distinguish provider failures, quota exhaustion, and requests for human input. Return confirmations, created IDs, and errors to agents instead of the full board state. Keep the current session turn, idle and gone-session handling; do not add a separate background-run tracker in this change.
 
 ## Capabilities
 
 ### New Capabilities
 
 - `resource-locks`: acquisition on behalf of a parent, sharing within its tree, waiting, and release.
-- `root-worktree`: binding a working copy to a root task and sharing it with descendants.
-- `background-run-tracking`: matching a background operation to its actual outcome.
+- `root-worktree`: requesting a working copy at card creation and sharing it with descendants.
 
 ### Modified Capabilities
 
@@ -26,7 +25,7 @@ Overnight, 28 decompositions of previously blocked tasks produced 81 cards. Tria
 - `board-dispatcher`: admitting returning Triage cards, checking the graph and resource availability before dispatch, and avoiding repeated handling of an unchanged cause.
 - `agent-board-tools`: Triage access to context and safe graph edits, `kanban_acquire_lock`, and compact write results.
 - `board-service`: applying repairs without intermediate dispatch or repeated delivery of the same recovery trigger.
-- `board-persistence`: persisting resource ownership, waits, worktree bindings, and background runs while reading existing boards.
+- `board-persistence`: persisting resource ownership, waits and worktree bindings while reading existing boards.
 - `session-start`: passing the working copy, previous results, and corrected brief to the worker.
 - `session-turn-review`: handling infrastructure failures separately from requests for user input.
 

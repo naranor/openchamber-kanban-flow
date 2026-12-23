@@ -185,14 +185,14 @@ describe('triage domain', () => {
     ]);
   });
 
-  test('applyBoardCommand dispatches exactly forty-four primitive commands', () => {
+  test('applyBoardCommand dispatches exactly forty-five primitive commands', () => {
     const src = readFileSync('src/domain/events.ts', 'utf8');
     const block = src.slice(
       src.indexOf('switch (command.type)'),
       src.indexOf('export function eventsForCard'),
     );
     const cases = [...block.matchAll(/case '([^']+)':/g)].map((match) => match[1]);
-    expect(new Set(cases).size).toBe(44);
+    expect(new Set(cases).size).toBe(45);
     const expected = [
       'createCard',
       'updateCard',
@@ -233,6 +233,7 @@ describe('triage domain', () => {
       'recordPrCompletionRejected',
       'blockAwaitingInput',
       'resumeBlockedSession',
+      'applyGraphRepair',
     ];
     for (const type of expected) {
       const _typed: BoardCommand['type'] = type as BoardCommand['type'];

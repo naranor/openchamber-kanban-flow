@@ -2,7 +2,7 @@
 
 ### Requirement: Optional execution state in the catalog
 
-Catalog storage MUST round-trip stable block occurrence and repair identities, committed repair receipts, claim disposition, outstanding resource owners and waits, verified root worktree bindings, machine diagnostics, and background run identities and evidence. Missing optional data MUST remain absent when reading old documents. Loading alone MUST NOT provision worktrees, assign locks, migrate card graphs, change attempts or synthesize recovery work.
+Catalog storage MUST round-trip stable block occurrence and repair identities, committed repair receipts, claim disposition, outstanding resource owners and waits, verified root worktree bindings, and machine diagnostics. Missing optional data MUST remain absent when reading old documents. Loading alone MUST NOT provision worktrees, assign locks, migrate card graphs, change attempts or synthesize recovery work.
 
 #### Scenario: Old document
 

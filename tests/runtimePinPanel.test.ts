@@ -88,7 +88,7 @@ describe('runtime pin panel', () => {
     expect(unpinned.serviceBoard()?.tasks[0]?.columnId).toBe('running');
     // Default fake host returns sent:'sent' and linked:true → no warning parts.
     expect(sessionNotes(mountedU.root)).toEqual([]);
-    expect(unpinned.startSessionRequests[0]?.worktree).toBe(true);
+    expect(unpinned.startSessionRequests[0]?.worktree).toBeUndefined();
 
     const skillsOnly = fakeHost(
       new Map([

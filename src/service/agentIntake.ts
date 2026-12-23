@@ -60,6 +60,7 @@ export interface CreateCardAgentFields {
   readonly priority?: number;
   readonly assigneeProjectId?: string | null;
   readonly agentPlacement?: true;
+  readonly worktree?: true;
 }
 
 // Type-checks the agent create keys. Throws the domain priority message for a bad integer string.
@@ -75,6 +76,9 @@ export function readCreateCardAgentFields(input: Record<string, unknown>): Creat
     throw new Error('Invalid apply wire');
   }
   if ('agentPlacement' in input && input.agentPlacement !== true) {
+    throw new Error('Invalid apply wire');
+  }
+  if ('worktree' in input && input.worktree !== true) {
     throw new Error('Invalid apply wire');
   }
   let priority: number | undefined;
@@ -94,6 +98,7 @@ export function readCreateCardAgentFields(input: Record<string, unknown>): Creat
       ? { assigneeProjectId: input.assigneeProjectId as string | null }
       : {}),
     ...(input.agentPlacement === true ? { agentPlacement: true as const } : {}),
+    ...(input.worktree === true ? { worktree: true as const } : {}),
   };
 }
 
@@ -105,6 +110,14 @@ export interface GraphNodeWire {
   readonly priority?: number | null;
   readonly assigneeProjectId?: string | null;
   readonly parentTempIds?: readonly string[];
+  readonly worktree?: true;
+}
+
+function readWorktreeFlag(value: unknown): true {
+  if (value !== true) {
+    throw new Error('Invalid apply wire');
+  }
+  return true;
 }
 
 function readNodePriority(value: unknown): number | null | undefined {
@@ -180,6 +193,7 @@ export function readGraphWire(input: Record<string, unknown>): {
       ...(Array.isArray(raw.parentTempIds)
         ? { parentTempIds: raw.parentTempIds as readonly string[] }
         : {}),
+      ...('worktree' in raw ? { worktree: readWorktreeFlag(raw.worktree) } : {}),
     });
   }
   const rawKey = input.idempotencyKey;

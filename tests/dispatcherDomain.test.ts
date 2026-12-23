@@ -53,7 +53,7 @@ describe('dispatcher domain', () => {
 
   test('listDispatchClaimCandidates orders by priority then age including open-parent children', () => {
     const ids = listDispatchClaimCandidates(readyBoard(), NOW).map((card) => card.id);
-    expect(ids).toEqual(['c', 'b', 'a']);
+    expect(ids).toEqual(['c', 'b']);
   });
 
   test('listDispatchClaimCandidates skips future scheduledAtIso', () => {
@@ -61,7 +61,7 @@ describe('dispatcher domain', () => {
       type: 'setCardSchedule',
       input: { id: 'b', scheduledAtIso: '2099-01-01T00:00:00.000Z', nowIso: NOW },
     }).board;
-    expect(listDispatchClaimCandidates(board, NOW).map((card) => card.id)).toEqual(['c', 'a']);
+    expect(listDispatchClaimCandidates(board, NOW).map((card) => card.id)).toEqual(['c']);
   });
 
   test('setBoardDispatcherSettings rejects non-positive and clears with null', () => {

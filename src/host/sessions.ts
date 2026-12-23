@@ -22,6 +22,7 @@ export type StartSessionInput = {
   readonly url: string;
   readonly text: string;
   readonly projectId: string;
+  readonly worktree?: boolean | { readonly kind: 'existing'; readonly directory: string };
 };
 
 export type StartedHostSession = {
@@ -95,7 +96,7 @@ export function validateStartSessionInput(input: StartSessionInput): StartSessio
     url,
     text,
     projectId: input.projectId,
-    worktree: true,
+    ...(input.worktree === undefined ? {} : { worktree: input.worktree }),
     navigation: 'preserve',
   };
 }
@@ -112,11 +113,13 @@ export async function startHostSession(
       result.failure === 'bootstrap-failed'
         ? 'Worktree bootstrap failed'
         : 'Session creation failed';
-    const branchSuffix =
-      result.worktree.branch.length > 0 ? ` (branch ${result.worktree.branch})` : '';
-    throw new Error(
-      `${prefix}; worktree retained at ${result.directory}${branchSuffix}. Inspect before starting again.`,
-    );
+    const branch =
+      result.worktree !== undefined && result.worktree.branch.length > 0
+        ? ` (branch ${result.worktree.branch})`
+        : '';
+    const retained =
+      result.directory.trim() === '' ? '' : `; worktree retained at ${result.directory}${branch}`;
+    throw new Error(`${prefix}${retained}. Inspect before starting again.`);
   }
 
   if (typeof result.sessionId !== 'string' || result.sessionId.trim() === '') {

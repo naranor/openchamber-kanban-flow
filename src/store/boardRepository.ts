@@ -1,32 +1,36 @@
 import { GUEST_STORAGE_VALUE_BYTES, type HostClient, type JsonValue } from '@openchamber/sdk';
 import {
-  AWAITING_INPUT_KINDS,
-  type AwaitingInputKind,
-  BOARD_COLUMNS,
-  type BlockType,
-  type BoardEvent,
-  type BoardFilters,
-  type BoardState,
-  type GraphIdempotencyPair,
-  CARD_UPDATED_FIELDS,
-  type CardComment,
-  type CardRunAttempt,
-  type CardUpdatedField,
-  type ColumnId,
-  type CardAttachment,
-  type CompletionHandoff,
-  type RunOutcome,
-  createEmptyBoard,
-  findDependencyCycle,
-  type TaskCard,
-} from '../domain/index.ts';
-import { isValidBoardSlug, type BoardCatalog, type BoardCatalogEntry } from '../domain/index.ts';
-import {
   type BoardEventDraft,
   isContiguousEventSeq,
   renumberEventSeqs,
   stampEventSeqs,
 } from '../domain/eventSeq.ts';
+import {
+  AWAITING_INPUT_KINDS,
+  type AwaitingInputKind,
+  type BlockType,
+  BOARD_COLUMNS,
+  type BoardCatalog,
+  type BoardCatalogEntry,
+  type BoardEvent,
+  type BoardFilters,
+  type BoardState,
+  CARD_UPDATED_FIELDS,
+  type CardAttachment,
+  type CardComment,
+  type CardRunAttempt,
+  type CardUpdatedField,
+  type ColumnId,
+  type CompletionHandoff,
+  createEmptyBoard,
+  findDependencyCycle,
+  type GraphIdempotencyPair,
+  isValidBoardSlug,
+  type RepairReceipt,
+  type RunOutcome,
+  repairIdentityKey,
+  type TaskCard,
+} from '../domain/index.ts';
 
 export const BOARD_STORAGE_KEY = 'kanban-flow.board';
 export const EVENT_LOG_STORAGE_KEY = 'kanban-flow.events';
@@ -669,6 +673,62 @@ function parseTaskCard(raw: unknown): TaskCard {
     originSessionId = raw.originSessionId;
   }
 
+  let blockOccurrenceId: string | undefined;
+  if ('blockOccurrenceId' in raw) {
+    if (typeof raw.blockOccurrenceId !== 'string' || raw.blockOccurrenceId.trim() === '') {
+      throw new Error(fieldError);
+    }
+    blockOccurrenceId = raw.blockOccurrenceId;
+  }
+  let triageClaimId: string | undefined;
+  if ('triageClaimId' in raw) {
+    if (typeof raw.triageClaimId !== 'string' || raw.triageClaimId.trim() === '') {
+      throw new Error(fieldError);
+    }
+    triageClaimId = raw.triageClaimId;
+  }
+  let triageClaimDisposition: 'settled' | undefined;
+  if ('triageClaimDisposition' in raw) {
+    if (raw.triageClaimDisposition !== 'settled') {
+      throw new Error(fieldError);
+    }
+    triageClaimDisposition = 'settled';
+  }
+  let resourceWait: TaskCard['resourceWait'];
+  if ('resourceWait' in raw) {
+    if (!isRecord(raw.resourceWait)) {
+      throw new Error(fieldError);
+    }
+    resourceWait = {
+      resource: requireNonBlankString(raw.resourceWait.resource, fieldError),
+      ownerCardId: requireNonBlankString(raw.resourceWait.ownerCardId, fieldError),
+    };
+  }
+  let worktreeRequested: true | undefined;
+  if ('worktreeRequested' in raw) {
+    if (raw.worktreeRequested !== true) {
+      throw new Error(fieldError);
+    }
+    worktreeRequested = true;
+  }
+  let worktreeDirectory: string | undefined;
+  if ('worktreeDirectory' in raw) {
+    worktreeDirectory = requireNonBlankString(raw.worktreeDirectory, fieldError);
+  }
+  let worktreeProjectId: string | undefined;
+  if ('worktreeProjectId' in raw) {
+    worktreeProjectId = requireNonBlankString(raw.worktreeProjectId, fieldError);
+  }
+  if (
+    (worktreeDirectory !== undefined || worktreeProjectId !== undefined) &&
+    worktreeRequested !== true
+  ) {
+    throw new Error(fieldError);
+  }
+  if ((worktreeDirectory === undefined) !== (worktreeProjectId === undefined)) {
+    throw new Error(fieldError);
+  }
+
   return {
     id,
     title,
@@ -708,6 +768,13 @@ function parseTaskCard(raw: unknown): TaskCard {
     ...(prCompletionContract === undefined ? {} : { prCompletionContract }),
     ...(prBoundUrl === undefined ? {} : { prBoundUrl }),
     ...(originSessionId === undefined ? {} : { originSessionId }),
+    ...(blockOccurrenceId === undefined ? {} : { blockOccurrenceId }),
+    ...(triageClaimId === undefined ? {} : { triageClaimId }),
+    ...(triageClaimDisposition === undefined ? {} : { triageClaimDisposition }),
+    ...(resourceWait === undefined ? {} : { resourceWait }),
+    ...(worktreeRequested === undefined ? {} : { worktreeRequested }),
+    ...(worktreeDirectory === undefined ? {} : { worktreeDirectory }),
+    ...(worktreeProjectId === undefined ? {} : { worktreeProjectId }),
   };
 }
 
@@ -1014,7 +1081,7 @@ export function deserializeBoardState(raw: JsonValue | undefined): BoardState {
     originDeliveredSeqs = seqs;
   }
 
-  return {
+  const state: BoardState = {
     columns: BOARD_COLUMNS,
     tasks,
     ...(userLabel === undefined ? {} : { userLabel }),
@@ -1037,7 +1104,71 @@ export function deserializeBoardState(raw: JsonValue | undefined): BoardState {
     ...(graphIdempotencyKeys === undefined ? {} : { graphIdempotencyKeys }),
     ...(originSubscriptions === undefined ? {} : { originSubscriptions }),
     ...(originDeliveredSeqs === undefined ? {} : { originDeliveredSeqs }),
+    ...parsedRepairReceipts(record, tasks),
+    ...parsedResourceLocks(record, tasks),
   };
+  validateResourceWaits(state.tasks, state.resourceLocks);
+  return state;
+}
+
+function validateResourceWaits(
+  tasks: readonly TaskCard[],
+  locks: BoardState['resourceLocks'],
+): void {
+  const ids = new Set(tasks.map((task) => task.id));
+  for (const task of tasks) {
+    const wait = task.resourceWait;
+    if (wait === undefined) {
+      continue;
+    }
+    const lock = locks?.find((item) => item.resource === wait.resource);
+    if (lock === undefined || lock.ownerCardId !== wait.ownerCardId || !ids.has(wait.ownerCardId)) {
+      throw new Error('Invalid board payload in storage');
+    }
+  }
+}
+
+function parsedResourceLocks(
+  record: Record<string, unknown>,
+  tasks: readonly TaskCard[],
+): { resourceLocks?: readonly { resource: string; ownerCardId: string }[] } {
+  if (!('resourceLocks' in record)) {
+    return {};
+  }
+  const raw = record.resourceLocks;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error('Invalid board payload in storage');
+  }
+  const ids = new Set(tasks.map((task) => task.id));
+  const seen = new Set<string>();
+  const locks = raw.map((item) => {
+    if (!isRecord(item)) {
+      throw new Error('Invalid board payload in storage');
+    }
+    const resource = requireNonBlankString(item.resource, 'Invalid board payload in storage');
+    const ownerCardId = requireNonBlankString(item.ownerCardId, 'Invalid board payload in storage');
+    if (!ids.has(ownerCardId) || seen.has(resource)) {
+      throw new Error('Invalid board payload in storage');
+    }
+    seen.add(resource);
+    return { resource, ownerCardId };
+  });
+  return { resourceLocks: locks };
+}
+
+function parsedRepairReceipts(
+  record: Record<string, unknown>,
+  tasks: readonly TaskCard[],
+): { repairReceipts?: readonly RepairReceipt[] } {
+  if (!('repairReceipts' in record)) {
+    return {};
+  }
+  const receipts = parseRepairReceipts(
+    record.repairReceipts,
+    tasks,
+    'Invalid board payload in storage',
+  );
+  return { repairReceipts: receipts };
 }
 
 function serializeBoardFilters(filters: BoardFilters): JsonValue | undefined {
@@ -1149,6 +1280,7 @@ function serializedDefaultProject(
 }
 
 export function serializeBoardState(state: BoardState): JsonValue {
+  validateResourceWaits(state.tasks, state.resourceLocks);
   const serializedFilters =
     state.filters === undefined ? undefined : serializeBoardFilters(state.filters);
   const serializedTasks = state.tasks.map((task) => {
@@ -1188,6 +1320,45 @@ export function serializeBoardState(state: BoardState): JsonValue {
       task.originSessionId !== undefined &&
       (typeof task.originSessionId !== 'string' || task.originSessionId.trim() === '')
     ) {
+      throw new Error('Invalid board payload in storage');
+    }
+    if (
+      task.blockOccurrenceId !== undefined &&
+      (typeof task.blockOccurrenceId !== 'string' || task.blockOccurrenceId.trim() === '')
+    ) {
+      throw new Error('Invalid board payload in storage');
+    }
+    if (
+      task.triageClaimId !== undefined &&
+      (typeof task.triageClaimId !== 'string' || task.triageClaimId.trim() === '')
+    ) {
+      throw new Error('Invalid board payload in storage');
+    }
+    if (task.triageClaimDisposition !== undefined && task.triageClaimDisposition !== 'settled') {
+      throw new Error('Invalid board payload in storage');
+    }
+    if (task.worktreeRequested !== undefined && task.worktreeRequested !== true) {
+      throw new Error('Invalid board payload in storage');
+    }
+    if (
+      task.worktreeDirectory !== undefined &&
+      (typeof task.worktreeDirectory !== 'string' || task.worktreeDirectory.trim() === '')
+    ) {
+      throw new Error('Invalid board payload in storage');
+    }
+    if (
+      task.worktreeProjectId !== undefined &&
+      (typeof task.worktreeProjectId !== 'string' || task.worktreeProjectId.trim() === '')
+    ) {
+      throw new Error('Invalid board payload in storage');
+    }
+    if (
+      (task.worktreeDirectory !== undefined || task.worktreeProjectId !== undefined) &&
+      task.worktreeRequested !== true
+    ) {
+      throw new Error('Invalid board payload in storage');
+    }
+    if ((task.worktreeDirectory === undefined) !== (task.worktreeProjectId === undefined)) {
       throw new Error('Invalid board payload in storage');
     }
     const parentIds = serializeTaskParentIds(task);
@@ -1281,6 +1452,21 @@ export function serializeBoardState(state: BoardState): JsonValue {
         : { prCompletionContract: task.prCompletionContract }),
       ...(task.prBoundUrl === undefined ? {} : { prBoundUrl: task.prBoundUrl }),
       ...(task.originSessionId === undefined ? {} : { originSessionId: task.originSessionId }),
+      ...(task.blockOccurrenceId === undefined
+        ? {}
+        : { blockOccurrenceId: task.blockOccurrenceId }),
+      ...(task.triageClaimId === undefined ? {} : { triageClaimId: task.triageClaimId }),
+      ...(task.triageClaimDisposition === undefined
+        ? {}
+        : { triageClaimDisposition: task.triageClaimDisposition }),
+      ...(task.resourceWait === undefined ? {} : { resourceWait: { ...task.resourceWait } }),
+      ...(task.worktreeRequested === true ? { worktreeRequested: true } : {}),
+      ...(task.worktreeDirectory === undefined
+        ? {}
+        : { worktreeDirectory: task.worktreeDirectory }),
+      ...(task.worktreeProjectId === undefined
+        ? {}
+        : { worktreeProjectId: task.worktreeProjectId }),
     };
   });
   validateDependencyGraph(state.tasks);
@@ -1419,7 +1605,122 @@ export function serializeBoardState(state: BoardState): JsonValue {
     ...(state.originDeliveredSeqs === undefined
       ? {}
       : { originDeliveredSeqs: [...state.originDeliveredSeqs] }),
+    ...((): { resourceLocks?: { resource: string; ownerCardId: string }[] } => {
+      if (state.resourceLocks === undefined) {
+        return {};
+      }
+      const locks = parsedResourceLocks(
+        { resourceLocks: state.resourceLocks },
+        state.tasks,
+      ).resourceLocks;
+      if (locks === undefined) {
+        throw new Error('Invalid board payload in storage');
+      }
+      return {
+        resourceLocks: locks.map((lock) => ({
+          resource: lock.resource,
+          ownerCardId: lock.ownerCardId,
+        })),
+      };
+    })(),
+    ...(state.repairReceipts === undefined
+      ? {}
+      : {
+          repairReceipts: parseRepairReceipts(
+            state.repairReceipts,
+            state.tasks,
+            'Invalid board payload in storage',
+          ).map((receipt) => ({
+            boardSlug: receipt.boardSlug,
+            cardId: receipt.cardId,
+            claimId: receipt.claimId,
+            operationId: receipt.operationId,
+            callerSessionId: receipt.callerSessionId,
+            createdIds: [...receipt.createdIds],
+            observed: receipt.observed.map((row) => ({
+              cardId: row.cardId,
+              columnId: row.columnId,
+              parentIds: [...row.parentIds],
+            })),
+            acceptedInput: receipt.acceptedInput,
+          })),
+        }),
   };
+}
+
+function parseRepairReceipts(
+  raw: unknown,
+  tasks: readonly TaskCard[],
+  errorMessage: string,
+): readonly RepairReceipt[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error(errorMessage);
+  }
+  const ids = new Set(tasks.map((task) => task.id));
+  const seen = new Set<string>();
+  const receipts: RepairReceipt[] = [];
+  for (const item of raw) {
+    if (!isPlainObject(item)) {
+      throw new Error(errorMessage);
+    }
+    const receipt = {
+      boardSlug: requireNonBlankString(item.boardSlug, errorMessage),
+      cardId: requireNonBlankString(item.cardId, errorMessage),
+      claimId: requireNonBlankString(item.claimId, errorMessage),
+      operationId: requireNonBlankString(item.operationId, errorMessage),
+      callerSessionId: requireNonBlankString(item.callerSessionId, errorMessage),
+      createdIds: parseIdList(item.createdIds, errorMessage),
+      observed: parseObservedCards(item.observed, errorMessage),
+      acceptedInput: requireNonBlankString(item.acceptedInput, errorMessage),
+    };
+    if (!ids.has(receipt.cardId)) {
+      throw new Error(errorMessage);
+    }
+    for (const createdId of receipt.createdIds) {
+      if (!ids.has(createdId)) {
+        throw new Error(errorMessage);
+      }
+    }
+    for (const observed of receipt.observed) {
+      if (!ids.has(observed.cardId)) {
+        throw new Error(errorMessage);
+      }
+    }
+    const key = repairIdentityKey(receipt);
+    if (seen.has(key)) {
+      throw new Error(errorMessage);
+    }
+    seen.add(key);
+    receipts.push(receipt);
+  }
+  return receipts;
+}
+
+function parseIdList(raw: unknown, errorMessage: string): readonly string[] {
+  if (!Array.isArray(raw)) {
+    throw new Error(errorMessage);
+  }
+  const ids: string[] = [];
+  for (const item of raw) {
+    ids.push(requireNonBlankString(item, errorMessage));
+  }
+  return ids;
+}
+
+function parseObservedCards(raw: unknown, errorMessage: string): RepairReceipt['observed'] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error(errorMessage);
+  }
+  return raw.map((item) => {
+    if (!isPlainObject(item)) {
+      throw new Error(errorMessage);
+    }
+    return {
+      cardId: requireNonBlankString(item.cardId, errorMessage),
+      columnId: requireNonBlankString(item.columnId, errorMessage),
+      parentIds: parseIdList(item.parentIds, errorMessage),
+    };
+  });
 }
 
 function requireNonBlankString(value: unknown, errorMessage: string): string {
@@ -1644,6 +1945,10 @@ function parseBoardEventDraft(
       ) {
         throw new Error(fieldError);
       }
+      let blockOccurrenceId: string | undefined;
+      if (hasOptional('blockOccurrenceId')) {
+        blockOccurrenceId = requireNonBlankString(raw.blockOccurrenceId, fieldError);
+      }
       return {
         kind: 'card.blocked',
         cardId: requireNonBlankString(raw.cardId, fieldError),
@@ -1651,6 +1956,7 @@ function parseBoardEventDraft(
         blockType: blockType as BlockType,
         destination,
         timestamp: requireNonBlankString(raw.timestamp, fieldError),
+        ...(blockOccurrenceId === undefined ? {} : { blockOccurrenceId }),
       };
     }
     case 'card.unblocked':
@@ -2102,6 +2408,9 @@ function eventToJson(event: BoardEvent): Record<string, JsonValue> {
         destination: event.destination,
         timestamp: event.timestamp,
         seq: event.seq,
+        ...(event.blockOccurrenceId === undefined
+          ? {}
+          : { blockOccurrenceId: event.blockOccurrenceId }),
       };
     case 'card.unblocked':
       return {

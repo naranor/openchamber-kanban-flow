@@ -239,6 +239,7 @@ const SESSION_PROTOCOL = [
   'Before other board actions, call kanban_show for this card.',
   'Do not call a terminal tool while the work described on this card is unfinished.',
   'Follow-up work is a new card via kanban_create or kanban_create_graph.',
+  'Call kanban_acquire_lock before work that explicitly requires exclusive use of a resource. A wait result ends this attempt without permission to proceed.',
   'When a direct child is not done or archived and its title starts with "QA:" or "Release:", call kanban_complete. Do not kanban_block for review-required and do not kanban_request_review while such a child is waiting.',
 ].join('\n');
 

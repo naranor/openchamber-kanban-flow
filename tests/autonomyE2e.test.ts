@@ -1,9 +1,18 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { SESSION_EVENTS_PATH } from '@openchamber/sdk';
-import type { TaskCard } from '../src/domain/index.ts';
+import type { BoardState, TaskCard } from '../src/domain/index.ts';
 import { createServiceApp } from '../src/service/app.ts';
+import { dispatchServiceHttp } from '../src/service/main.ts';
 import type { StartServiceSession } from '../src/service/hostSessions.ts';
 import { createUnavailablePrCompletionChecksPort } from '../src/service/prCompletionChecks.ts';
+import { deserializeBoardCatalog, serializeBoardCatalog } from '../src/store/index.ts';
+import { seedCard } from './support/host.ts';
+import { loadPluginTools, requireTool } from './pluginTools.ts';
+import { RECOVERY_PRODUCER_IDS, reversedReport } from './support/recovery.ts';
 import { eventOf, failedContent } from './support/sessionEvents.ts';
 
 const NOW = '2026-12-16T12:00:00.000Z';
@@ -345,5 +354,487 @@ describe('autonomy chain', () => {
     expect(running?.columnId).not.toBe('blocked');
     expect(running?.assigneeSessionId).toBe('sess-2');
     expect(starts).toHaveLength(2);
+  });
+});
+
+const originalServiceDataDir = process.env.OPENCHAMBER_SERVICE_DATA_DIR;
+
+afterEach(() => {
+  if (originalServiceDataDir === undefined) {
+    delete process.env.OPENCHAMBER_SERVICE_DATA_DIR;
+  } else {
+    process.env.OPENCHAMBER_SERVICE_DATA_DIR = originalServiceDataDir;
+  }
+});
+
+type RecoveryHarness = {
+  app: ReturnType<typeof createServiceApp>;
+  dataDir: string;
+  starts: Array<{ title: string; sessionId: string }>;
+  sends: Array<{ sessionId: string; prompt: string }>;
+  close: () => Promise<void>;
+  document: () => Promise<BoardState>;
+  tick: () => Promise<void>;
+};
+
+function blockedIncidentBoard(options?: {
+  readonly producers?: readonly string[];
+  readonly extra?: readonly TaskCard[];
+}): BoardState {
+  const producers = options?.producers ?? RECOVERY_PRODUCER_IDS;
+  const fixture = reversedReport();
+  const report = fixture.tasks.find((task) => task.id === 'report');
+  if (report === undefined) {
+    throw new Error('missing report');
+  }
+  const producerCards = producers.map((id) => seedCard(id, 'todo', id, undefined, 'project'));
+  return {
+    ...fixture,
+    maxConcurrentRunning: 6,
+    defaultProjectId: 'project',
+    reviewPolicy: 'auto-approve',
+    dispatchFailureLimit: 2,
+    originSubscriptions: [{ originSessionId: 'origin-1', rootCardId: 'report' }],
+    tasks: [
+      {
+        ...report,
+        columnId: 'blocked',
+        parentIds: [...producers],
+        originSessionId: 'origin-1',
+        blockReason: 'five inputs missing',
+        blockRetryCount: 1,
+        blockOccurrenceId: 'occ-report',
+        triageDecomposedChildIds: [...producers],
+      },
+      ...producerCards,
+      ...(options?.extra ?? []),
+    ],
+  };
+}
+
+async function openRecoveryHarness(board: BoardState): Promise<RecoveryHarness> {
+  const dataDir = await mkdtemp(join(tmpdir(), 'kanban-recovery-e2e-'));
+  const starts: Array<{ title: string; sessionId: string }> = [];
+  const sends: Array<{ sessionId: string; prompt: string }> = [];
+  let nextId = 0;
+  const startServiceSession: StartServiceSession = async (input) => {
+    const sessionId = `sess-${String(starts.length + 1)}`;
+    starts.push({ title: input.title, sessionId });
+    return { sessionId, directory: input.directory ?? null };
+  };
+  const app = createServiceApp({
+    dataDir,
+    token: 'secret',
+    port: 0,
+    nowIso: () => NOW,
+    newId: () => {
+      nextId += 1;
+      return `id-${String(nextId)}`;
+    },
+    prCompletionChecks: createUnavailablePrCompletionChecksPort(),
+    startServiceSession,
+    sessionControl: {
+      lastReply: async () => null,
+      send: async (sessionId, prompt) => {
+        sends.push({ sessionId, prompt });
+      },
+      stop: async () => undefined,
+    },
+    emit: async () => undefined,
+    readFile: async (path) => {
+      try {
+        return await readFile(path, 'utf8');
+      } catch (reason) {
+        if (
+          typeof reason === 'object' &&
+          reason !== null &&
+          'code' in reason &&
+          reason.code === 'ENOENT'
+        ) {
+          return undefined;
+        }
+        throw reason;
+      }
+    },
+    writeFile: async (path, content) => {
+      await writeFile(path, content, 'utf8');
+    },
+    renameFile: async (from, to) => {
+      const content = await readFile(from, 'utf8');
+      await writeFile(to, content, 'utf8');
+    },
+  });
+  await writeFile(
+    join(dataDir, 'board-document.json'),
+    JSON.stringify(
+      serializeBoardCatalog({
+        boards: [
+          {
+            slug: 'default',
+            name: 'default',
+            description: '',
+            board,
+            events: [],
+          },
+        ],
+      }),
+    ),
+    'utf8',
+  );
+  const server = createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) {
+      chunks.push(Buffer.from(chunk));
+    }
+    const result = await dispatchServiceHttp(app, {
+      method: request.method,
+      url: request.url,
+      authorization: request.headers.authorization,
+      rawBody: chunks.length > 0 ? Buffer.concat(chunks).toString('utf8') : undefined,
+    });
+    response.statusCode = result.status;
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify(result.body));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (address === null || typeof address === 'string') {
+    throw new Error('missing port');
+  }
+  await writeFile(
+    join(dataDir, 'listen.json'),
+    JSON.stringify({ port: address.port, token: 'secret' }),
+    'utf8',
+  );
+  process.env.OPENCHAMBER_SERVICE_DATA_DIR = dataDir;
+  const document = async () => {
+    const catalog = deserializeBoardCatalog(
+      JSON.parse(await readFile(join(dataDir, 'board-document.json'), 'utf8')),
+    );
+    const entry = catalog.boards[0];
+    if (entry === undefined) {
+      throw new Error('missing board');
+    }
+    return entry.board;
+  };
+  return {
+    app,
+    dataDir,
+    starts,
+    sends,
+    close: async () => {
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+    },
+    document,
+    tick: async () => {
+      await app.handle({
+        method: 'POST',
+        path: '/v1/dispatcher/tick',
+        headers: auth,
+        body: { boardSlug: 'default' },
+      });
+      await app.flushDispatcherPasses();
+    },
+  };
+}
+
+function fieldOf(content: string, label: string): string {
+  const line = content.split('\n').find((item) => item.startsWith(`${label}: `));
+  if (line === undefined) {
+    throw new Error(`missing ${label} in ${content}`);
+  }
+  return line.slice(label.length + 2);
+}
+
+async function scriptedShow(cardId: string, sessionID: string): Promise<string> {
+  const shown = await requireTool(await loadPluginTools(sessionID), 'kanban_show').execute(
+    { boardSlug: 'default', cardId },
+    { sessionID },
+  );
+  return shown.content;
+}
+
+async function driveLinkOnlyRepair(harness: RecoveryHarness): Promise<{
+  ids: string[];
+  claimId: string;
+  firstReceipt: string;
+}> {
+  const tools = await loadPluginTools('orch');
+  const blocked = await scriptedShow('report', 'orch');
+  expect(blocked).toContain('Status: blocked');
+  expect(blocked).toContain('Block reason: five inputs missing');
+  const requested = await requireTool(tools, 'kanban_request_triage').execute(
+    { boardSlug: 'default', cardId: 'report', reason: 'recover original assignment' },
+    { sessionID: 'orch' },
+  );
+  expect(requested.content).toContain('report');
+  await harness.tick();
+  const triageStart = harness.starts.find((start) => start.title === 'Assemble report');
+  if (triageStart === undefined) {
+    throw new Error('triage session missing');
+  }
+  const inTriage = await scriptedShow('report', triageStart.sessionId);
+  expect(inTriage).toContain('Status: triage');
+  const claimId = fieldOf(inTriage, 'Triage claim');
+  const listed = await requireTool(
+    await loadPluginTools(triageStart.sessionId),
+    'kanban_list',
+  ).execute({ boardSlug: 'default' }, { sessionID: triageStart.sessionId });
+  expect(listed.content).toContain('p1');
+  const observed = [
+    { cardId: 'report', columnId: 'triage', parentIds: [...RECOVERY_PRODUCER_IDS] },
+    ...RECOVERY_PRODUCER_IDS.map((id) => ({
+      cardId: id,
+      columnId: 'todo',
+      parentIds: [] as string[],
+    })),
+  ];
+  const repairArgs = {
+    boardSlug: 'default',
+    cardId: 'report',
+    kind: 'repair',
+    claimId,
+    operationId: 'op-e2e-repair',
+    evidence: 'producers already exist and were waiting on the report',
+    observed,
+    remove: RECOVERY_PRODUCER_IDS.map((id) => ({ childId: 'report', parentId: id })),
+    add: RECOVERY_PRODUCER_IDS.map((id) => ({ childId: id, parentId: 'report' })),
+    children: [],
+  };
+  const repaired = await requireTool(
+    await loadPluginTools(triageStart.sessionId),
+    'kanban_decompose',
+  ).execute(repairArgs, { sessionID: triageStart.sessionId });
+  expect(repaired.content).toContain('report');
+  expect(repaired.content).not.toContain('unrelated');
+  await harness.tick();
+  const afterRepair = await harness.document();
+  expect(afterRepair.tasks.map((task) => task.id).sort()).toEqual(
+    ['report', ...RECOVERY_PRODUCER_IDS].sort(),
+  );
+  expect(afterRepair.tasks.find((task) => task.id === 'report')?.columnId).toBe('todo');
+  expect(
+    harness.starts
+      .filter((start) => start.title !== 'Assemble report')
+      .map((start) => start.title)
+      .sort(),
+  ).toEqual([...RECOVERY_PRODUCER_IDS]);
+  for (const id of RECOVERY_PRODUCER_IDS) {
+    const producer = afterRepair.tasks.find((task) => task.id === id);
+    const sessionId = producer?.assigneeSessionId;
+    if (sessionId === undefined) {
+      throw new Error(`missing session for ${id}`);
+    }
+    const completed = await requireTool(
+      await loadPluginTools(sessionId),
+      'kanban_complete',
+    ).execute(
+      { boardSlug: 'default', cardId: id, summary: `${id} done` },
+      { sessionID: sessionId },
+    );
+    expect(completed.content).toContain(id);
+  }
+  await harness.tick();
+  const afterProducers = await harness.document();
+  expect(afterProducers.tasks.find((task) => task.id === 'report')?.columnId).toBe('running');
+  const consumer = afterProducers.tasks.find((task) => task.id === 'report');
+  const consumerSession = consumer?.assigneeSessionId;
+  if (consumerSession === undefined) {
+    throw new Error('missing consumer session');
+  }
+  const done = await requireTool(await loadPluginTools(consumerSession), 'kanban_complete').execute(
+    { boardSlug: 'default', cardId: 'report', summary: 'assembled' },
+    { sessionID: consumerSession },
+  );
+  expect(done.content).toContain('report');
+  const settled = await harness.document();
+  expect(settled.tasks.find((task) => task.id === 'report')?.columnId).toBe('done');
+  for (const id of RECOVERY_PRODUCER_IDS) {
+    expect(settled.tasks.find((task) => task.id === id)?.completionSummary).toBe(`${id} done`);
+  }
+  expect(settled.tasks).toHaveLength(6);
+  expect(harness.sends.some((send) => send.prompt.includes('Kanban root report is done.'))).toBe(
+    true,
+  );
+  expect(harness.starts.filter((start) => start.title === 'Assemble report')).toHaveLength(2);
+  return {
+    ids: settled.tasks.map((task) => task.id).sort(),
+    claimId,
+    firstReceipt: repaired.content,
+  };
+}
+
+describe('plugin recovery e2e', () => {
+  test('blocked report repairs links, runs producers, and finishes the original consumer', async () => {
+    const harness = await openRecoveryHarness(blockedIncidentBoard());
+    try {
+      const first = await driveLinkOnlyRepair(harness);
+      const events = JSON.parse(
+        await readFile(join(harness.dataDir, 'board-document.json'), 'utf8'),
+      ) as { boards: Array<{ events: unknown[] }> };
+      expect(events.boards[0]?.events.length).toBeGreaterThan(0);
+      expect(first.ids).toEqual(['p1', 'p2', 'p3', 'p4', 'p5', 'report']);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  test('missing producer, lost replay, restart, compact writes and simultaneous owners', async () => {
+    const extra = Array.from({ length: 24 }, (_, index) =>
+      seedCard(`n${String(index)}`, 'todo', `unrelated ${String(index)}`),
+    );
+    const missing = blockedIncidentBoard({ producers: ['p1', 'p2', 'p3', 'p4'], extra });
+    const harness = await openRecoveryHarness(missing);
+    try {
+      const tools = await loadPluginTools('orch');
+      await requireTool(tools, 'kanban_request_triage').execute(
+        { boardSlug: 'default', cardId: 'report', reason: 'recover original assignment' },
+        { sessionID: 'orch' },
+      );
+      await harness.tick();
+      const triageStart = harness.starts.find((start) => start.title === 'Assemble report');
+      if (triageStart === undefined) {
+        throw new Error('triage session missing');
+      }
+      const claimId = fieldOf(await scriptedShow('report', triageStart.sessionId), 'Triage claim');
+      const observed = [
+        { cardId: 'report', columnId: 'triage', parentIds: ['p1', 'p2', 'p3', 'p4'] },
+        ...['p1', 'p2', 'p3', 'p4'].map((id) => ({
+          cardId: id,
+          columnId: 'todo',
+          parentIds: [] as string[],
+        })),
+      ];
+      const repairArgs = {
+        boardSlug: 'default',
+        cardId: 'report',
+        kind: 'repair',
+        claimId,
+        operationId: 'op-missing',
+        evidence: 'p5 is genuinely missing and the others already exist',
+        observed,
+        remove: ['p1', 'p2', 'p3', 'p4'].map((id) => ({ childId: 'report', parentId: id })),
+        add: ['p1', 'p2', 'p3', 'p4'].map((id) => ({ childId: id, parentId: 'report' })),
+        children: [
+          {
+            title: 'Fifth input',
+            description: 'Produce the fifth missing input',
+            assigneeProjectId: 'project',
+            inputs: 'source notes',
+            deliverable: 'fifth input file',
+            verification: 'file exists',
+          },
+        ],
+        childLinks: [{ childIndex: 0, parentCardId: 'report' }],
+      };
+      const first = await requireTool(
+        await loadPluginTools(triageStart.sessionId),
+        'kanban_decompose',
+      ).execute(repairArgs, { sessionID: triageStart.sessionId });
+      const replay = await requireTool(
+        await loadPluginTools(triageStart.sessionId),
+        'kanban_decompose',
+      ).execute(repairArgs, { sessionID: triageStart.sessionId });
+      expect(replay.content).toBe(first.content);
+      expect(first.content).not.toContain('unrelated');
+      await harness.tick();
+      const after = await harness.document();
+      const created = after.tasks.filter(
+        (task) =>
+          !['report', 'p1', 'p2', 'p3', 'p4', ...extra.map((card) => card.id)].includes(task.id),
+      );
+      expect(created).toHaveLength(1);
+      expect(created[0]?.title).toBe('Fifth input');
+      const guest = await harness.app.handle({
+        method: 'GET',
+        path: '/v1/document',
+        query: { boardSlug: 'default' },
+        headers: auth,
+      });
+      expect(guest.status).toBe(200);
+      const guestTasks = (guest.body as { board: BoardState }).board.tasks;
+      expect(guestTasks.some((task) => task.title.startsWith('unrelated'))).toBe(true);
+      expect(guestTasks).toHaveLength(after.tasks.length);
+      const snapshot = await readFile(join(harness.dataDir, 'board-document.json'), 'utf8');
+      const restarted = await openRecoveryHarness(after);
+      try {
+        await writeFile(join(restarted.dataDir, 'board-document.json'), snapshot, 'utf8');
+        const reloaded = await restarted.document();
+        expect(reloaded.tasks.map((task) => task.id).sort()).toEqual(
+          after.tasks.map((task) => task.id).sort(),
+        );
+        expect(reloaded.repairReceipts).toEqual(after.repairReceipts);
+      } finally {
+        await restarted.close();
+      }
+    } finally {
+      await harness.close();
+    }
+
+    const unchanged = await openRecoveryHarness(blockedIncidentBoard());
+    try {
+      const blocked = await unchanged.document();
+      const occurrence = blocked.tasks.find((task) => task.id === 'report')?.blockOccurrenceId;
+      await requireTool(await loadPluginTools('orch'), 'kanban_request_triage').execute(
+        { boardSlug: 'default', cardId: 'report', reason: 'recover' },
+        { sessionID: 'orch' },
+      );
+      await unchanged.tick();
+      const triage = unchanged.starts.find((start) => start.title === 'Assemble report');
+      if (triage === undefined) {
+        throw new Error('unchanged triage missing');
+      }
+      await requireTool(await loadPluginTools(triage.sessionId), 'kanban_block').execute(
+        { boardSlug: 'default', cardId: 'report', reason: 'five inputs missing' },
+        { sessionID: triage.sessionId },
+      );
+      await unchanged.tick();
+      const still = await unchanged.document();
+      expect(still.tasks.find((task) => task.id === 'report')?.columnId).toBe('blocked');
+      expect(still.tasks.find((task) => task.id === 'report')?.blockOccurrenceId).toBe(occurrence);
+      expect(still.tasks).toHaveLength(6);
+      expect(unchanged.sends).toHaveLength(1);
+    } finally {
+      await unchanged.close();
+    }
+
+    const owners = await openRecoveryHarness({
+      columns: blockedIncidentBoard().columns,
+      tasks: [
+        seedCard('a', 'todo', 'Owner A'),
+        {
+          ...seedCard('a1', 'running', 'A1', undefined, 'project', ['a'], 'sa'),
+          runAttempts: [{ startedAtIso: NOW, sessionId: 'sa' }],
+        },
+        seedCard('b', 'todo', 'Owner B'),
+        {
+          ...seedCard('b1', 'running', 'B1', undefined, 'project', ['b'], 'sb'),
+          runAttempts: [{ startedAtIso: NOW, sessionId: 'sb' }],
+        },
+      ],
+    });
+    try {
+      const [firstLock, secondLock] = await Promise.all([
+        requireTool(await loadPluginTools('sa'), 'kanban_acquire_lock').execute(
+          { boardSlug: 'default', resource: 'image', parentCardId: 'a' },
+          { sessionID: 'sa' },
+        ),
+        requireTool(await loadPluginTools('sb'), 'kanban_acquire_lock').execute(
+          { boardSlug: 'default', resource: 'image', parentCardId: 'b' },
+          { sessionID: 'sb' },
+        ),
+      ]);
+      const statuses = [firstLock.content, secondLock.content].map(
+        (content) => (JSON.parse(content) as { status: string }).status,
+      );
+      expect(statuses.sort()).toEqual(['granted', 'waiting']);
+      const owned = await owners.document();
+      expect(owned.resourceLocks).toHaveLength(1);
+      expect(owned.tasks.some((task) => task.resourceWait !== undefined)).toBe(true);
+    } finally {
+      await owners.close();
+    }
   });
 });

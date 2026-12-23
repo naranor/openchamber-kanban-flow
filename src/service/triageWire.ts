@@ -1,10 +1,15 @@
 import {
+  applyBoardCommandChain,
   type BoardCommand,
   type BoardState,
+  childCardsOf,
   type ColumnId,
   formatPriority,
+  isClosedColumn,
   type TaskCard,
 } from '../domain/index.ts';
+import type { ExistingEdge } from '../domain/recovery.ts';
+import type { RepairChildLink } from '../domain/triageRepair.ts';
 
 export function priorityTextOf(card: TaskCard): string {
   return card.priority === undefined ? '' : formatPriority(card.priority);
@@ -255,4 +260,117 @@ export function expandDecomposeTriageCard(
     input: { id: cardId, childIds: createdChildIds, nowIso },
   });
   return commands;
+}
+
+export type RepairChildWire = Readonly<{
+  title: string;
+  description?: string;
+  assigneeProjectId?: string;
+  inputs: string;
+  deliverable: string;
+  verification: string;
+}>;
+
+function requiredText(value: string, label: string): string {
+  if (value.trim() === '') {
+    throw new Error(`${label} is required`);
+  }
+  return value.trim();
+}
+
+function isStructuralCopy(board: BoardState, child: RepairChildWire): boolean {
+  const deliverable = child.deliverable.trim().toLowerCase();
+  return board.tasks.some((task) => {
+    const title = task.title.trim().toLowerCase();
+    const description = task.description.trim().toLowerCase();
+    return title === deliverable || description === deliverable;
+  });
+}
+
+export function expandRepairTriageCard(
+  board: BoardState,
+  cardId: string,
+  brief: { readonly title?: string; readonly description?: string } | undefined,
+  evidence: string | undefined,
+  remove: readonly ExistingEdge[],
+  add: readonly ExistingEdge[],
+  children: readonly RepairChildWire[],
+  childLinks: readonly RepairChildLink[],
+  nowIso: string,
+  newId: () => string,
+): BoardCommand[] {
+  const card = requireTriageCard(board, cardId);
+  const returning =
+    card.blockReason !== undefined ||
+    card.blockOccurrenceId !== undefined ||
+    card.triageDecomposedChildIds !== undefined;
+  if (returning && (evidence === undefined || evidence.trim() === '')) {
+    throw new Error('Repair evidence is required');
+  }
+  for (const child of children) {
+    requiredText(child.title, 'Card title');
+    requiredText(child.inputs, 'Repair child inputs');
+    requiredText(child.deliverable, 'Repair child deliverable');
+    requiredText(child.verification, 'Repair child verification');
+    if (isStructuralCopy(board, child)) {
+      throw new Error('Repair child repeats an existing assignment');
+    }
+  }
+  const commands: BoardCommand[] = [];
+  const title = brief?.title ?? card.title;
+  const description = brief?.description ?? card.description;
+  if (brief?.title !== undefined || brief?.description !== undefined) {
+    commands.push({
+      type: 'updateCard',
+      input: {
+        id: cardId,
+        title,
+        description,
+        priorityText: priorityTextOf(card),
+        nowIso,
+      },
+    });
+  }
+  const childIds = children.map(() => newId());
+  commands.push({
+    type: 'applyGraphRepair',
+    input: {
+      remove,
+      add,
+      children: children.map((child) => ({
+        title: child.title,
+        ...(child.description === undefined ? {} : { description: child.description }),
+        ...(child.assigneeProjectId === undefined
+          ? {}
+          : { assigneeProjectId: child.assigneeProjectId }),
+      })),
+      childLinks,
+      childIds,
+      nowIso,
+    },
+  });
+  if (card.triageSpecified !== true) {
+    commands.push({ type: 'recordTriageSpecified', input: { id: cardId, nowIso } });
+  }
+  commands.push({ type: 'leaveTriageToTodo', input: { id: cardId, nowIso } });
+  const afterLeave = applyBoardCommandChain(board, commands, 0).board;
+  return [...commands, ...promoteRepairedCardIfClear(afterLeave, cardId, nowIso)];
+}
+
+export function promoteRepairedCardIfClear(
+  board: BoardState,
+  cardId: string,
+  nowIso: string,
+): BoardCommand[] {
+  const card = board.tasks.find((task) => task.id === cardId);
+  if (card === undefined || card.columnId !== 'todo') {
+    return [];
+  }
+  const openChildren = childCardsOf(board, cardId).filter(
+    (child) => !isClosedColumn(child.columnId),
+  );
+  if (openChildren.length > 0) {
+    return [];
+  }
+  return [{ type: 'moveCard', input: { id: cardId, columnId: 'ready', nowIso } }];
 }

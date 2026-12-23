@@ -2,7 +2,7 @@ import { access, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { intakeTools } from './intakeTools.ts';
-import { CALLER_SESSION_REQUIRED, type WorkerWrite, refusalForRole } from './roleGate.ts';
+import { CALLER_SESSION_REQUIRED, refusalForRole, type WorkerWrite } from './roleGate.ts';
 
 // Must match package.json openchamber.id — host stores service data under guest-data/<id>/.
 const EXTENSION_ID = 'kanban-flow';
@@ -162,12 +162,18 @@ function showContent(payload: unknown): string {
     readonly blockReason?: unknown;
     readonly blockRetryCount?: unknown;
     readonly blockedFromReview?: unknown;
+    readonly blockOccurrenceId?: unknown;
+    readonly triageClaimId?: unknown;
+    readonly parentIds?: unknown;
+    readonly resourceWait?: unknown;
     readonly runAttempts?: unknown;
     readonly triageDecomposedChildIds?: unknown;
     readonly scheduledAtIso?: unknown;
     readonly dispatchFailureCount?: unknown;
     readonly attachments?: unknown;
     readonly tenant?: unknown;
+    readonly worktreeRequested?: unknown;
+    readonly worktreeDirectory?: unknown;
     readonly skills?: unknown;
     readonly model?: unknown;
     readonly modelProvider?: unknown;
@@ -189,6 +195,13 @@ function showContent(payload: unknown): string {
       ? [`Description: ${card.description}`]
       : []),
     `Status: ${String(card.status ?? '')}`,
+    ...(isPlainObject(card.resourceWait) &&
+    typeof card.resourceWait.resource === 'string' &&
+    typeof card.resourceWait.ownerCardId === 'string'
+      ? [
+          `Waiting for resource ${card.resourceWait.resource} held by ${card.resourceWait.ownerCardId}`,
+        ]
+      : []),
     ...(typeof card.priority === 'number' ? [`Priority: ${BigInt(card.priority).toString()}`] : []),
     ...(typeof card.assigneeProjectId === 'string' ? [`Project: ${card.assigneeProjectId}`] : []),
     ...(comments.length > 0
@@ -255,6 +268,13 @@ function showContent(payload: unknown): string {
     ...(typeof card.reviewSummary === 'string' ? [`Review summary: ${card.reviewSummary}`] : []),
     ...(typeof card.blockType === 'string' ? [`Block type: ${card.blockType}`] : []),
     ...(typeof card.blockReason === 'string' ? [`Block reason: ${card.blockReason}`] : []),
+    ...(typeof card.blockOccurrenceId === 'string'
+      ? [`Block occurrence: ${card.blockOccurrenceId}`]
+      : []),
+    ...(typeof card.triageClaimId === 'string' ? [`Triage claim: ${card.triageClaimId}`] : []),
+    ...(Array.isArray(card.parentIds)
+      ? [`Parent ids: ${card.parentIds.map((id) => String(id)).join(', ')}`]
+      : []),
     ...(typeof card.blockRetryCount === 'number'
       ? [`Block retry count: ${String(card.blockRetryCount)}`]
       : []),
@@ -267,6 +287,10 @@ function showContent(payload: unknown): string {
       ? [`Dispatch failures: ${String(card.dispatchFailureCount)}`]
       : []),
     ...(typeof card.tenant === 'string' ? [`Tenant: ${card.tenant}`] : []),
+    ...(card.worktreeRequested === true ? ['Worktree requested: true'] : []),
+    ...(typeof card.worktreeDirectory === 'string'
+      ? [`Worktree directory: ${card.worktreeDirectory}`]
+      : []),
     ...(Array.isArray(card.skills) && card.skills.every((name) => typeof name === 'string')
       ? [`Skills: ${card.skills.join(', ')}`]
       : []),
@@ -341,10 +365,15 @@ function writeFromCommand(type: string, input: Record<string, unknown>): WorkerW
   if (type === 'moveCard') {
     return { kind: 'move', cardId: typeof input.id === 'string' ? input.id : '' };
   }
+  if (type === 'blockCard') {
+    return { kind: 'block', cardId: typeof input.id === 'string' ? input.id : '' };
+  }
+  if (type === 'specifyTriageCard' || type === 'decomposeTriageCard') {
+    return { kind: 'triage', cardId: typeof input.cardId === 'string' ? input.cardId : '' };
+  }
   if (
     type === 'addAgentComment' ||
     type === 'addComment' ||
-    type === 'blockCard' ||
     type === 'completeCard' ||
     type === 'requestReview' ||
     type === 'heartbeatCard' ||
@@ -405,7 +434,97 @@ async function apply(
   ) {
     return contentOf((result.body as { notice: string }).notice);
   }
-  return contentOf(JSON.stringify(result.body));
+  return contentOf(compactApplyContent(type, input, result.body));
+}
+
+function repairInputOf(
+  args: Record<string, unknown>,
+  cardId: string,
+  title: string,
+  description: string,
+  children: unknown[],
+): Record<string, unknown> | string {
+  const claimId = typeof args.claimId === 'string' ? args.claimId.trim() : '';
+  const operationId = typeof args.operationId === 'string' ? args.operationId.trim() : '';
+  const evidence = typeof args.evidence === 'string' ? args.evidence.trim() : '';
+  if (claimId === '') {
+    return 'Triage claim is required';
+  }
+  if (operationId === '') {
+    return 'Repair operation is required';
+  }
+  if (evidence === '') {
+    return 'Repair evidence is required';
+  }
+  if (!Array.isArray(args.observed)) {
+    return 'Repair observation is required';
+  }
+  return {
+    cardId,
+    kind: 'repair',
+    claimId,
+    operationId,
+    finalize: args.finalize === true,
+    ...(title.trim() === '' ? {} : { title }),
+    ...(description === '' && title.trim() === '' ? {} : { description }),
+    evidence,
+    observed: args.observed,
+    remove: Array.isArray(args.remove) ? args.remove : [],
+    add: Array.isArray(args.add) ? args.add : [],
+    children,
+    childLinks: Array.isArray(args.childLinks) ? args.childLinks : [],
+  };
+}
+
+function compactApplyContent(type: string, input: Record<string, unknown>, body: unknown): string {
+  if (!isPlainObject(body)) {
+    return JSON.stringify(body);
+  }
+  const cardId =
+    typeof input.id === 'string'
+      ? input.id
+      : typeof input.cardId === 'string'
+        ? input.cardId
+        : typeof body.cardId === 'string'
+          ? body.cardId
+          : undefined;
+  const tasks =
+    isPlainObject(body.board) && Array.isArray(body.board.tasks) ? body.board.tasks : [];
+  const createdValues =
+    isPlainObject(body.receipt) && isPlainObject(body.receipt.createdIds)
+      ? Object.values(body.receipt.createdIds).filter((id): id is string => typeof id === 'string')
+      : [];
+  const affectedIds = new Set<string>([
+    ...(cardId === undefined ? [] : [cardId]),
+    ...(typeof body.cardId === 'string' ? [body.cardId] : []),
+    ...createdValues,
+  ]);
+  const affected = tasks.flatMap((task) => {
+    if (!isPlainObject(task) || typeof task.id !== 'string') {
+      return [];
+    }
+    if (affectedIds.size > 0 && !affectedIds.has(task.id)) {
+      return [];
+    }
+    return [
+      {
+        id: task.id,
+        ...(typeof task.columnId === 'string' ? { columnId: task.columnId } : {}),
+      },
+    ];
+  });
+  const receipt = isPlainObject(body.receipt) ? body.receipt : undefined;
+  const createdIds =
+    receipt !== undefined && isPlainObject(receipt.createdIds) ? receipt.createdIds : undefined;
+  return JSON.stringify({
+    outcome: 'ok',
+    command: type,
+    ...(cardId === undefined ? {} : { cardId }),
+    ...(typeof body.cardId === 'string' ? { createdId: body.cardId } : {}),
+    affected,
+    ...(createdIds === undefined ? {} : { createdIds }),
+    ...(receipt === undefined ? {} : { receipt }),
+  });
 }
 
 type ToolContext = { readonly sessionID?: unknown; readonly sessionId?: unknown };
@@ -438,15 +557,17 @@ async function openWrite(
   }
   const body = result.body;
   const kind = body.kind;
-  if (kind !== 'orchestrator' && kind !== 'worker' && kind !== 'ambiguous') {
+  if (kind !== 'orchestrator' && kind !== 'worker' && kind !== 'triage' && kind !== 'ambiguous') {
     return contentOf('Invalid apply wire');
   }
   const role =
     kind === 'worker' && typeof body.boardSlug === 'string' && typeof body.cardId === 'string'
       ? { kind: 'worker' as const, boardSlug: body.boardSlug, cardId: body.cardId }
-      : kind === 'worker' || kind === 'ambiguous'
-        ? { kind: 'ambiguous' as const }
-        : { kind: 'orchestrator' as const };
+      : kind === 'triage' && typeof body.boardSlug === 'string' && typeof body.cardId === 'string'
+        ? { kind: 'triage' as const, boardSlug: body.boardSlug, cardId: body.cardId }
+        : kind === 'worker' || kind === 'triage' || kind === 'ambiguous'
+          ? { kind: 'ambiguous' as const }
+          : { kind: 'orchestrator' as const };
   const refusal = refusalForRole(role, boardSlug, write);
   if (refusal !== undefined) {
     return contentOf(refusal);
@@ -518,7 +639,7 @@ function buildToolDefinitions(): Record<string, PluginToolDefinition> {
     }),
     ...tool(
       'kanban_create',
-      'Create a kanban card',
+      'Create a kanban card. Decide whether it needs a separate worktree and pass worktree: true when it does.',
       {
         type: 'object',
         properties: {
@@ -535,6 +656,7 @@ function buildToolDefinitions(): Record<string, PluginToolDefinition> {
           description: { type: 'string' },
           priority: { type: 'number' },
           assigneeProjectId: { type: 'string' },
+          worktree: { type: 'boolean' },
         },
         required: ['title', 'columnId'],
       },
@@ -600,6 +722,9 @@ function buildToolDefinitions(): Record<string, PluginToolDefinition> {
         if ('assigneeProjectId' in args && typeof args.assigneeProjectId !== 'string') {
           return contentOf('Invalid apply wire');
         }
+        if ('worktree' in args && args.worktree !== true) {
+          return contentOf('Worktree request must be true');
+        }
         const trimmedKey =
           typeof args.idempotencyKey === 'string' && args.idempotencyKey.trim() !== ''
             ? args.idempotencyKey.trim()
@@ -628,6 +753,7 @@ function buildToolDefinitions(): Record<string, PluginToolDefinition> {
               ...('description' in args ? { description: args.description } : {}),
               ...('priority' in args ? { priority: args.priority } : {}),
               ...('assigneeProjectId' in args ? { assigneeProjectId: args.assigneeProjectId } : {}),
+              ...(args.worktree === true ? { worktree: true } : {}),
               agentPlacement: true,
             },
             args.boardSlug as string,
@@ -1096,13 +1222,20 @@ function buildToolDefinitions(): Record<string, PluginToolDefinition> {
     ),
     ...tool(
       'kanban_clarify',
-      'Clarify a triage kanban card (title+description); card stays in triage for kanban_decompose',
+      'Clarify a triage card. Without finalize the card stays in triage. finalize true submits a terminal repair.',
       {
         type: 'object',
         properties: {
           cardId: { type: 'string' },
           title: { type: 'string' },
           description: { type: 'string' },
+          finalize: { type: 'boolean' },
+          claimId: { type: 'string' },
+          operationId: { type: 'string' },
+          evidence: { type: 'string' },
+          observed: { type: 'array' },
+          remove: { type: 'array' },
+          add: { type: 'array' },
         },
         required: ['cardId', 'title', 'description'],
       },
@@ -1112,6 +1245,15 @@ function buildToolDefinitions(): Record<string, PluginToolDefinition> {
         const description = typeof args.description === 'string' ? args.description : '';
         if (title.trim() === '') {
           return contentOf('Card title is required');
+        }
+        if (args.finalize === true) {
+          const repair = repairInputOf(args, cardId, title, description, []);
+          if (typeof repair === 'string') {
+            return contentOf(repair);
+          }
+          return withService((listen) =>
+            apply(listen, 'decomposeTriageCard', repair, args.boardSlug as string, sessionId),
+          );
         }
         return withService((listen) =>
           apply(
@@ -1123,7 +1265,10 @@ function buildToolDefinitions(): Record<string, PluginToolDefinition> {
           ),
         );
       },
-      () => ({ kind: 'other' }),
+      (args) => ({
+        kind: 'triage',
+        cardId: typeof args.cardId === 'string' ? args.cardId : '',
+      }),
     ),
     ...tool(
       'kanban_decompose',
@@ -1148,6 +1293,14 @@ function buildToolDefinitions(): Record<string, PluginToolDefinition> {
             type: 'object',
             description: 'Optional parent title/description rewrite applied with the decompose.',
           },
+          kind: { type: 'string' },
+          claimId: { type: 'string' },
+          operationId: { type: 'string' },
+          evidence: { type: 'string' },
+          observed: { type: 'array' },
+          remove: { type: 'array' },
+          add: { type: 'array' },
+          childLinks: { type: 'array' },
         },
         required: ['cardId'],
       },
@@ -1158,6 +1311,21 @@ function buildToolDefinitions(): Record<string, PluginToolDefinition> {
         const children = args.children;
         const hasChildren = Array.isArray(children) && children.length > 0;
         const hasSpecify = title.trim() !== '';
+        if (args.kind === 'repair') {
+          const repair = repairInputOf(
+            args,
+            cardId,
+            title,
+            description,
+            Array.isArray(children) ? children : [],
+          );
+          if (typeof repair === 'string') {
+            return contentOf(repair);
+          }
+          return withService((listen) =>
+            apply(listen, 'decomposeTriageCard', repair, args.boardSlug as string, sessionId),
+          );
+        }
         if (hasChildren && hasSpecify) {
           return contentOf('Provide either title+description or children, not both');
         }
@@ -1210,7 +1378,10 @@ function buildToolDefinitions(): Record<string, PluginToolDefinition> {
         }
         return contentOf('Provide either title+description or a non-empty children array');
       },
-      () => ({ kind: 'other' }),
+      (args) => ({
+        kind: 'triage',
+        cardId: typeof args.cardId === 'string' ? args.cardId : '',
+      }),
     ),
     ...tool(
       'kanban_heartbeat',
@@ -1297,6 +1468,79 @@ function buildToolDefinitions(): Record<string, PluginToolDefinition> {
         });
       },
       (args) => ({ kind: 'own', cardId: typeof args.cardId === 'string' ? args.cardId : '' }),
+    ),
+    ...tool(
+      'kanban_acquire_lock',
+      'Acquire a board-local resource lock for an ancestor card. A wait result ends this attempt.',
+      {
+        type: 'object',
+        properties: {
+          resource: { type: 'string' },
+          parentCardId: { type: 'string' },
+        },
+        required: ['resource', 'parentCardId'],
+      },
+      async (args, sessionId) => {
+        const resource = typeof args.resource === 'string' ? args.resource.trim() : '';
+        const parentCardId = typeof args.parentCardId === 'string' ? args.parentCardId.trim() : '';
+        const boardSlug = typeof args.boardSlug === 'string' ? args.boardSlug.trim() : '';
+        if (resource === '') {
+          return contentOf('Resource key is required');
+        }
+        if (parentCardId === '') {
+          return contentOf('parentCardId is required');
+        }
+        if (sessionId === undefined) {
+          return contentOf(CALLER_SESSION_REQUIRED);
+        }
+        return withService(async (listen) => {
+          const roleResult = await serviceRequest(
+            listen,
+            'GET',
+            `/v1/session-role?sessionId=${encodeURIComponent(sessionId)}`,
+          );
+          if ('content' in roleResult) {
+            return roleResult;
+          }
+          if (
+            roleResult.status < 200 ||
+            roleResult.status >= 300 ||
+            !isPlainObject(roleResult.body)
+          ) {
+            return contentOf(
+              errorContent(roleResult.body, `Apply failed: ${String(roleResult.status)}`),
+            );
+          }
+          if (roleResult.body.kind === 'ambiguous') {
+            return contentOf('Ambiguous worker session');
+          }
+          if (roleResult.body.kind !== 'worker' || roleResult.body.boardSlug !== boardSlug) {
+            return contentOf('Lock acquisition requires an active worker');
+          }
+          const result = await serviceRequest(listen, 'POST', '/v1/locks/acquire', {
+            boardSlug,
+            callerSessionId: sessionId,
+            resource,
+            parentCardId,
+          });
+          if ('content' in result) {
+            return result;
+          }
+          if (result.status < 200 || result.status >= 300) {
+            return contentOf(errorContent(result.body, `Apply failed: ${String(result.status)}`));
+          }
+          if (!isPlainObject(result.body) || typeof result.body.status !== 'string') {
+            return contentOf('Invalid lock response');
+          }
+          return contentOf(
+            JSON.stringify({
+              status: result.body.status,
+              ownerCardId: result.body.ownerCardId,
+            }),
+          );
+        });
+      },
+      () => ({ kind: 'lock' }),
     ),
     ...tool(
       'kanban_attachment_read',

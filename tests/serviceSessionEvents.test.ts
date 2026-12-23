@@ -4,7 +4,7 @@ import { SESSION_EVENT_REPLY_MAX, SESSION_EVENTS_PATH } from '@openchamber/sdk';
 import type { BoardState, TaskCard } from '../src/domain/index.ts';
 import { createServiceApp } from '../src/service/app.ts';
 import { wakeModeAfterApply } from '../src/service/dispatcher.ts';
-import type { StartServiceSession } from '../src/service/hostSessions.ts';
+import type { ServiceSessionControl, StartServiceSession } from '../src/service/hostSessions.ts';
 import { createUnavailablePrCompletionChecksPort } from '../src/service/prCompletionChecks.ts';
 import {
   AUTO_BLOCK_TYPE,
@@ -37,6 +37,7 @@ interface Overrides {
   writeFile?: (path: string, content: string, exclusive: boolean) => Promise<void>;
   emit?: (topic: string, data: { at: string }) => Promise<void>;
   startSession?: StartServiceSession;
+  sessionControl?: ServiceSessionControl;
   nowIso?: () => string;
   onCatalogWritten?: () => void;
 }
@@ -62,6 +63,7 @@ function harness(overrides: Overrides = {}) {
     ...(overrides.onCatalogWritten === undefined
       ? {}
       : { onCatalogWritten: overrides.onCatalogWritten }),
+    ...(overrides.sessionControl === undefined ? {} : { sessionControl: overrides.sessionControl }),
     startServiceSession,
     emit:
       overrides.emit ??
@@ -923,6 +925,128 @@ describe('waiting-input targets and resume', () => {
     seed(h, { slug: 'default', board: polling(tightBoard(running('c', 's1'))) });
     await post(h, asked('question-asked'));
     expect(calls).toBe(1);
+  });
+});
+
+describe('machine unavailability', () => {
+  test('quota and transport failures park capability without nudge or question', async () => {
+    const sends: string[] = [];
+    const h = harness({
+      sessionControl: {
+        lastReply: async () => null,
+        send: async (_sessionId, prompt) => {
+          sends.push(prompt);
+        },
+        stop: async () => undefined,
+      },
+    });
+    seed(h, {
+      slug: 'default',
+      board: {
+        ...boardOf(running('c', 's1')),
+        nudgeMaxAttempts: 2,
+        dispatchFailureLimit: 3,
+      },
+    });
+    expect(await post(h, failed('quota_exhausted', 'provider quota exhausted'))).toEqual({
+      status: 200,
+      body: { ok: true },
+    });
+    const card = cardOf(h, 'c');
+    expect(card?.columnId).toBe('blocked');
+    expect(card?.blockType).toBe('capability');
+    expect(card?.blockReason).toContain('provider quota exhausted');
+    expect(card?.awaitingInput).toBeUndefined();
+    expect(card?.dispatchFailureCount).toBeUndefined();
+    expect(h.starts).toHaveLength(0);
+    expect(sends).toEqual([]);
+  });
+
+  test('transport unavailability parks the running card as capability', async () => {
+    const h = harness();
+    seed(h, { slug: 'default', board: boardOf(running('c', 's1')) });
+    await post(h, failed('transport_unavailable', 'provider transport down'));
+    const card = cardOf(h, 'c');
+    expect(card?.columnId).toBe('blocked');
+    expect(card?.blockType).toBe('capability');
+    expect(card?.blockReason).toContain('provider transport down');
+    expect(card?.awaitingInput).toBeUndefined();
+  });
+
+  test('permission, ordinary failure and missing message stay on the ordinary path', async () => {
+    const permission = harness();
+    seed(permission, { slug: 'default', board: boardOf(running('c', 's1')) });
+    await post(permission, asked('permission-asked'));
+    expect(cardOf(permission, 'c')?.awaitingInput).toBe('permission');
+
+    const ordinary = harness();
+    seed(ordinary, { slug: 'default', board: boardOf(running('c', 's1')) });
+    await post(ordinary, failed('Error', 'build failed'));
+    expect(cardOf(ordinary, 'c')?.columnId).toBe('blocked');
+    expect(cardOf(ordinary, 'c')?.blockType).toBe('needs_input');
+    expect(cardOf(ordinary, 'c')?.blockReason).toBe('Agent turn failed: Error: build failed');
+
+    const missing = harness();
+    seed(missing, { slug: 'default', board: boardOf(running('c', 's1')) });
+    await post(missing, eventOf('turn-failed', 's1', { content: { type: 'turn-failed' } }));
+    expect(cardOf(missing, 'c')?.blockReason).toBe('Agent turn failed');
+    expect(cardOf(missing, 'c')?.blockType).toBe('needs_input');
+  });
+
+  test('machine cause stays visible and does not complete, review or replace the run', async () => {
+    const h = harness();
+    seed(h, {
+      slug: 'default',
+      board: {
+        ...boardOf(running('c', 's1')),
+        maxConcurrentRunning: 1,
+      },
+    });
+    await post(h, failed('quota_exhausted', 'provider quota exhausted'));
+    const parked = cardOf(h, 'c');
+    expect(parked?.columnId).toBe('blocked');
+    expect(parked?.blockType).toBe('capability');
+    expect(parked?.blockReason).toContain('provider quota exhausted');
+    expect(parked?.completionSummary).toBeUndefined();
+    expect(parked?.reviewAgentPending).toBeUndefined();
+    const idle = await h.app.handle({
+      method: 'GET',
+      path: '/v1/boards/default/dispatch-idle',
+      headers: auth,
+    });
+    expect(idle.status).toBe(200);
+    const reasons = (idle.body as { reasons: Array<{ message: string; cardId?: string }> }).reasons;
+    expect(
+      reasons.some(
+        (reason) => reason.cardId === 'c' && reason.message.includes('provider quota exhausted'),
+      ),
+    ).toBe(true);
+    await h.app.handle({
+      method: 'POST',
+      path: '/v1/dispatcher/tick',
+      headers: auth,
+      body: {},
+    });
+    await h.app.flushDispatcherPasses();
+    expect(h.starts).toHaveLength(0);
+    expect(cardOf(h, 'c')?.columnId).toBe('blocked');
+    expect(cardOf(h, 'c')?.assigneeSessionId).toBeUndefined();
+  });
+
+  test('triage quota failure parks capability and does not split', async () => {
+    const h = harness();
+    seed(h, {
+      slug: 'default',
+      board: boardOf({
+        ...seedCard('t', 'triage', 't', undefined, 'proj', undefined, 'st'),
+        triageClaimId: 'claim-1',
+      }),
+    });
+    await post(h, failed('quota_exhausted', 'provider quota exhausted', 'st'));
+    const card = cardOf(h, 't');
+    expect(card?.columnId).toBe('blocked');
+    expect(card?.blockType).toBe('capability');
+    expect(entryOf(h).board.tasks).toHaveLength(1);
   });
 });
 

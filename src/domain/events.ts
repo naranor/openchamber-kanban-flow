@@ -1,103 +1,106 @@
+import { type CreateCardGraphInput, createCardGraph } from './agentGraph.ts';
 import {
-  addAgentComment,
   type AddAgentCommentInput,
+  type AddCardAttachmentInput,
   type AddCommentInput,
+  type ApplyAutonomyProfileInput,
+  type ApproveReviewInput,
+  type AwaitingInputKind,
+  addAgentComment,
+  addCardAttachment,
   addComment,
+  applyAutonomyProfile,
+  approveReview,
+  type BlockAwaitingInputInput,
+  type BlockCardInput,
+  type BlockType,
   BOARD_COLUMNS,
   type BoardState,
+  blockAwaitingInput,
+  type CardRunAttempt,
   type ClearCardAssigneeInput,
   type ColumnId,
-  type AwaitingInputKind,
-  type BlockCardInput,
-  blockAwaitingInput,
-  type BlockAwaitingInputInput,
-  type BlockType,
-  resumeBlockedSession,
-  type ResumeBlockedSessionInput,
-  completeCard,
   type CompleteCardInput,
-  planBlockCard,
-  requestTriage,
-  type RequestTriageInput,
-  requestReview,
-  type RequestReviewInput,
-  approveReview,
-  type ApproveReviewInput,
-  rejectReview,
-  type RejectReviewInput,
   type CreateCardInput,
-  type EditCardFieldsInput,
+  cardHasOpenRunAttempt,
   clearCardAssignee,
+  completeCard,
   createCard,
+  type EditCardFieldsInput,
   editCardFields,
+  type HeartbeatCardInput,
+  heartbeatCard,
+  type LeaveTriageToTodoInput,
   type LinkCardParentInput,
+  leaveTriageToTodo,
   linkCardParent,
   type MoveCardInput,
   moveCard,
-  leaveTriageToTodo,
-  type LeaveTriageToTodoInput,
-  heartbeatCard,
-  type HeartbeatCardInput,
+  type PrCheckLink,
+  planBlockCard,
+  type RecordPrCompletionRejectedInput,
+  type RecordSwarmTemplateAppliedInput,
+  type RecordTriageDecomposedInput,
+  type RecordTriageSpecifiedInput,
+  type RejectReviewInput,
+  type RemoveCardAttachmentInput,
+  type RequestReviewInput,
+  type RequestTriageInput,
+  type ResolveBlockedCardInput,
+  type ResumeBlockedSessionInput,
+  type RunOutcome,
+  rejectReview,
+  removeCardAttachment,
+  requestReview,
+  requestTriage,
+  resolveBlockedCard,
+  resumeBlockedSession,
+  type SetBoardAutoDecomposeInput,
+  type SetBoardDispatcherSettingsInput,
   type SetBoardFiltersInput,
   type SetCardAssigneeInput,
+  type SetCardScheduleInput,
+  type SetMaxAttachmentBytesInput,
+  type SetTriageDecomposedMarkerInput,
   type SetUserLabelInput,
   type StartCardSessionInput,
+  setBoardAutoDecompose,
+  setBoardDispatcherSettings,
   setBoardFilters,
   setCardAssignee,
+  setCardSchedule,
+  setMaxAttachmentBytes,
+  setTriageDecomposedMarker,
   setUserLabel,
   startCardSession,
-  cardHasOpenRunAttempt,
-  type CardRunAttempt,
-  type RunOutcome,
   type TaskCard,
+  type UnblockCardInput,
   type UnlinkCardParentInput,
   type UpdateCardInput,
   unblockCard,
-  type UnblockCardInput,
-  resolveBlockedCard,
-  type ResolveBlockedCardInput,
   unlinkCardParent,
   updateCard,
-  setTriageDecomposedMarker,
-  type SetTriageDecomposedMarkerInput,
-  setBoardAutoDecompose,
-  type SetBoardAutoDecomposeInput,
-  type RecordTriageSpecifiedInput,
-  type RecordTriageDecomposedInput,
-  type RecordSwarmTemplateAppliedInput,
-  type RecordPrCompletionRejectedInput,
-  type PrCheckLink,
-  setBoardDispatcherSettings,
-  type SetBoardDispatcherSettingsInput,
-  applyAutonomyProfile,
-  type ApplyAutonomyProfileInput,
-  setCardSchedule,
-  type SetCardScheduleInput,
-  setMaxAttachmentBytes,
-  type SetMaxAttachmentBytesInput,
-  addCardAttachment,
-  type AddCardAttachmentInput,
-  removeCardAttachment,
-  type RemoveCardAttachmentInput,
 } from './board.ts';
 import {
-  deleteCard,
-  deleteCards,
   type DeleteCardInput,
   type DeleteCardsInput,
+  deleteCard,
+  deleteCards,
 } from './deleteCard.ts';
-import { createCardGraph, type CreateCardGraphInput } from './agentGraph.ts';
 import { stampEventSeqs } from './eventSeq.ts';
-import { assignOriginToNewCards, inheritOriginOnLink } from './originSession.ts';
 import {
   applyGoalJudge,
   clearGoalJudgePending,
-  recordGoalJudgePending,
-  retryGoalContinue,
   type GoalJudgeInput,
   type GoalPendingInput,
   type RetryGoalContinueInput,
+  recordGoalJudgePending,
+  retryGoalContinue,
 } from './goalLoop.ts';
+import { assignOriginToNewCards, inheritOriginOnLink } from './originSession.ts';
+import { assertResourceGroupsIntact, settleResourceLocks } from './resourceLocks.ts';
+import { assertActiveWorktreeStable } from './rootWorktree.ts';
+import { applyGraphRepair, type GraphRepairInput } from './triageRepair.ts';
 
 export type CardUpdatedField =
   | 'title'
@@ -240,6 +243,7 @@ export type BoardEventDraft =
       readonly blockType: BlockType;
       readonly destination: 'blocked' | 'triage';
       readonly timestamp: string;
+      readonly blockOccurrenceId?: string;
     }
   | {
       readonly kind: 'card.unblocked';
@@ -505,7 +509,8 @@ export type BoardCommand =
   | {
       readonly type: 'recordPrCompletionRejected';
       readonly input: RecordPrCompletionRejectedInput;
-    };
+    }
+  | { readonly type: 'applyGraphRepair'; readonly input: GraphRepairInput };
 
 export interface BoardCommandResult {
   readonly board: BoardState;
@@ -636,6 +641,16 @@ function cascadeDecomposeJoin(
         timestamp,
       });
     }
+    if (before === 'ready' && after?.columnId === 'todo') {
+      out.push({
+        kind: 'card.moved',
+        cardId: parentId,
+        fromColumnId: 'ready',
+        toColumnId: 'todo',
+        cascade: true,
+        timestamp,
+      });
+    }
   }
   return out;
 }
@@ -735,6 +750,35 @@ function finishCommand(
 
 // Pure dispatcher: runs the matching board transition and derives append-only events from caller timestamps.
 export function applyBoardCommand(
+  board: BoardState,
+  command: BoardCommand,
+  priorEventCount = 0,
+  priorEvents?: readonly BoardEvent[],
+): BoardCommandResult {
+  const result = applyBoardCommandBody(board, command, priorEventCount, priorEvents);
+  if (
+    command.type === 'linkCardParent' ||
+    command.type === 'unlinkCardParent' ||
+    command.type === 'applyGraphRepair'
+  ) {
+    assertResourceGroupsIntact(result.board);
+    assertActiveWorktreeStable(board, result.board);
+  }
+  const nowIso =
+    'input' in command &&
+    command.input !== null &&
+    typeof command.input === 'object' &&
+    'nowIso' in command.input &&
+    typeof command.input.nowIso === 'string'
+      ? command.input.nowIso
+      : undefined;
+  if (nowIso === undefined) {
+    return result;
+  }
+  return { ...result, board: settleResourceLocks(result.board, nowIso) };
+}
+
+function applyBoardCommandBody(
   board: BoardState,
   command: BoardCommand,
   priorEventCount = 0,
@@ -1351,6 +1395,7 @@ export function applyBoardCommand(
                 blockType: plan.blockedEvent.blockType,
                 destination: plan.blockedEvent.destination,
                 timestamp,
+                blockOccurrenceId: plan.blockedEvent.blockOccurrenceId,
               },
             ];
       return finishCommand(
@@ -1648,6 +1693,61 @@ export function applyBoardCommand(
         ],
         priorEventCount,
       );
+    }
+    case 'applyGraphRepair': {
+      const timestamp = requireTimestamp(command.input.nowIso);
+      const next = applyGraphRepair(board, command.input);
+      const drafts: BoardEventDraft[] = [];
+      const beforeIds = new Set(board.tasks.map((task) => task.id));
+      for (const task of next.tasks) {
+        if (!beforeIds.has(task.id)) {
+          drafts.push({
+            kind: 'card.created',
+            cardId: task.id,
+            columnId: task.columnId,
+            timestamp,
+          });
+        }
+      }
+      for (const task of next.tasks) {
+        const previous = board.tasks.find((item) => item.id === task.id);
+        const beforeParents = previous?.parentIds ?? [];
+        const afterParents = task.parentIds ?? [];
+        for (const parentId of beforeParents) {
+          if (!afterParents.includes(parentId)) {
+            drafts.push({
+              kind: 'card.unlinked',
+              cardId: task.id,
+              parentId,
+              timestamp,
+            });
+          }
+        }
+        for (const parentId of afterParents) {
+          if (!beforeParents.includes(parentId)) {
+            drafts.push({
+              kind: 'card.linked',
+              cardId: task.id,
+              parentId,
+              timestamp,
+            });
+          }
+        }
+      }
+      for (const task of next.tasks) {
+        const previous = board.tasks.find((item) => item.id === task.id);
+        if (previous !== undefined && previous.columnId !== task.columnId) {
+          drafts.push({
+            kind: 'card.moved',
+            cardId: task.id,
+            fromColumnId: previous.columnId,
+            toColumnId: task.columnId,
+            cascade: true,
+            timestamp,
+          });
+        }
+      }
+      return finishCommand(next, drafts, priorEventCount);
     }
   }
 }

@@ -2,21 +2,34 @@
 
 ### Requirement: Root working copy identity
 
-For work requiring a Git worktree the service MUST use a confirmed project and working directory bound to the root task. Descendants MUST resolve the same binding through all parent paths. Repeated paths to one root MUST resolve to one identity. Independent roots MUST NOT share a working copy. Graph edits MUST NOT silently redirect an active attempt. Non-repository work MUST NOT trigger worktree provisioning.
+A separate Git worktree MUST be created only when the orchestrator explicitly requests it on card creation. The service MUST persist only the confirmed project and directory returned for that request.
+
+#### Scenario: Omitted create-time request
+
+- **WHEN** a card is created without a worktree request
+- **THEN** no separate working copy is provisioned and descendants stay unbound unless a later requested ancestor supplies a binding
+
+### Requirement: Reuse a bound ancestor working copy
+
+Descendants MUST reuse the binding of a requested ancestor. Independent requested cards MUST keep distinct copies. Graph edits MUST NOT silently redirect an active attempt.
 
 #### Scenario: Diamond graph
 
-- **WHEN** a worker reaches the same bound root through two parents
-- **THEN** it uses the root's existing working copy without allocating another directory
+- **WHEN** a worker reaches the same bound ancestor through two parents
+- **THEN** it uses that ancestor's existing working copy without allocating another directory
 
-#### Scenario: Multiple incompatible roots
+### Requirement: First-parent routing when parent worktrees differ
 
-- **WHEN** a card reaches roots bound to different working copies and no explicit resolution exists
-- **THEN** the service reports the ambiguity before starting the worker rather than selecting a parent by array order
+The ordinary graph MUST keep a child under one first-level tree. If a card nevertheless has parents whose confirmed worktrees differ, that is not a start refusal. The worker MUST use the worktree of the first parent in `parentIds` order and MUST be given the directories of the other parents' worktrees so it can inspect them.
+
+#### Scenario: Parents with different worktrees
+
+- **WHEN** a card's parents resolve to different confirmed worktrees
+- **THEN** the worker starts in the first parent's worktree and receives the other worktree paths, and the start is not refused as a conflict
 
 ### Requirement: Verified routing for every worker start
 
-Manual and dispatcher starts MUST validate required bindings before launch, pass the confirmed directory to a host start path supporting directory selection, and check the returned directory before accepting attachment. Missing, stale, conflicting or unconfirmed required bindings MUST yield a visible failure. The service MUST NOT synthesize a filesystem path, assume the project directory is the worktree, or grant itself new host capabilities.
+Manual and dispatcher starts MUST validate any required binding before launch, pass the confirmed directory to a host start path supporting directory selection, and check the returned directory before accepting attachment. A missing, stale or unconfirmed required binding MUST yield a visible failure. The service MUST NOT synthesize a filesystem path, assume the project directory is the worktree, or grant itself new host capabilities.
 
 #### Scenario: Host selects the wrong working copy
 
@@ -26,4 +39,4 @@ Manual and dispatcher starts MUST validate required bindings before launch, pass
 #### Scenario: Resume after restart
 
 - **WHEN** a previously blocked child resumes after the service restarts
-- **THEN** the service revalidates and uses the persisted root binding, preserving earlier work
+- **THEN** the service revalidates and uses the persisted binding of the first parent, preserving earlier work and the other known worktree paths
